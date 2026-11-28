@@ -34,11 +34,31 @@
 ## 通过 MCP 调工具（不接 AI 客户端时）
 
 - `mcp_batch.mjs <调用清单.json> <输出目录>`：起一个服务进程，按顺序调清单里的工具（`[{"tool":"...","args":{...},"wait":true}]`），结果写到 `results.json`，返回的图片存成文件。`wait:true` 会一直查 `playtest_status` 到那次运行结束（导入、打开存档、试玩用）。只查图鉴、打包这类不碰界面的调用可以直接从 SSH 跑；要操作游戏界面的必须在桌面会话里跑。
-- `mcp_cli.mjs tools | resources | read <uri> | call <工具> <参数.json> [输出目录]`：一次一个调用的命令行客户端，打印的就是 AI 客户端看到的东西（工具说明、资源、返回的 JSON，图片存成文件）。工作区用环境变量 `MILIASTRA_WORKSPACE` 指定。
+- `mcp_cli.mjs` 一次通过 MCP 调用一个工具，工作区由 `MILIASTRA_WORKSPACE` 指定。先用 `tools --names [关键词]` 查工具名，再用 `schema <工具>` 读取该工具的完整说明和参数 Schema。`tools` 仍提供完整目录。支持原生工具搜索的 MCP Host 可以按需取工具定义。平台知识用现有 `search_knowledge` 和 `read_knowledge` 查找，另可用 `resources` 列资源，或用 `read miliastra://platform-rules` 读取平台约束。
 - `core_keeper.mjs`：在交互桌面里把某个工作区的内核一直开着（Win+R 启动一个批处理来跑它；它把自己的进程号写到 `<工作区>/keeper.json`，看到 `<工作区>/keeper.stop` 就退出）。这样从 SSH 里用 `mcp_cli.mjs` 发的 `editor_open_map`、`scene_import_assets`、`playtest_start` 也能操作游戏窗口：内核是桌面里那个进程。2026-10-12 的盲测（另一个 AI 只拿到 `mcp_cli.mjs`，不看仓库）就是这样接的，经过和结论见 `docs/BLIND_TEST_2026-10-12.zh-CN.md`。
 - `mcp_round.mjs`：整轮验收（打开底图 → 打包并导入场景 → 设巡逻 → 生成并应用节点图 → 试玩）。`ROUND_ARGS` 里的 `scenes` 是 `examples/kingdom` 下的物件清单文件名，可以给多个，一次导入。
 - 找特效编号的两个图生成脚本在 `examples/kingdom`：`gen_fx_probe.py`（把一段编号逐个挂成循环特效，把挂得上的编号打印出来；`ROUND_ARGS` 里 `day` 是起始编号、`night` 是个数）和 `gen_fx_show.py`（把 `fx_looping_ids.json` 里的特效每 2 秒换一个挂在角色身上，配合 `screenshotsAt` 逐个截图）。`src/scene/fx` 里的图就是这样拍的。
 - 王国 v3 的三条回归脚本在 `examples/kingdom/kv3_test_economy.json`、`kv3_test_defeat.json`、`kv3_test_victory.json`：把其中一个拷成 `ROUND_ARGS` 指向的文件再跑 `mcp_round.mjs`，对照文件里 `about` 写的日志打印。每轮约 8～9 分钟。
+
+### CLI 输出与退出状态
+
+```powershell
+node scripts/dev/mcp_cli.mjs tools --names level_settings
+node scripts/dev/mcp_cli.mjs schema scene_get_level_settings
+node scripts/dev/mcp_cli.mjs call scene_get_level_settings "参数目录\关卡 参数.json" --output "结果目录\关卡 结果.json"
+```
+
+`call <工具> [参数.json] [图片目录]` 读取 UTF-8 JSON 对象，也接受 UTF-8 BOM。图片另存，默认放在工作区的 `cli-out`。`--output <新文件>` 可放在任何 JSON 命令末尾。完整 JSON 写入该文件，终端报告路径和字节数。请先创建父目录并使用尚不存在的文件名。
+
+| 退出码 | 含义 |
+| --- | --- |
+| 0 | 命令成功。桌面操作返回 `runId` 时，用 `playtest_status` 确认结果。 |
+| 1 | 调用失败。`status: failed` 的结果保留工具原始错误。 |
+| 2 | 命令、参数文件、输出路径或 Schema 名称无效。 |
+| 3 | `write_graphs` 或 `scene_batch` 的至少一步已写入副本，随后遇到失败。`status: partial` 保留 `mapPath`、已完成步骤和失败详情。 |
+| 4 | `status: unknown` 表示调用结果未能确认。若已请求写入，先检查工作区并读回副本或查询运行状态，再决定是否重试。 |
+
+`isError` 保留 MCP 协议值。批量调用在首步失败时退出 1，成功写入部分步骤后退出 3，两种情况都应检查 `result.failed`。CLI 继续通过 MCP 和共享 Core 执行，桌面工具仍要求已授权的桌面会话。
 
 ## 物件缩略图（`src/scene/thumbs/<物件编号>.jpg`）
 
