@@ -778,8 +778,12 @@ class Run:
         text, _ = self.wait_text('sandbox', '窗口', exact=True, region=(0, 0, 0.3, 0.05), scale=1, timeout=6, required=False)
         return bool(text)
 
-    def reopen_last_save(self):
+    def reopen_last_save(self, reason, **details):
         """Leave and re-enter the save that is open; a fresh sandbox process redraws its windows."""
+        if self.req.get('allowReopenLatest') is False:
+            self.step('log-reopen-disallowed', reason=reason)
+            raise Failed('无法订阅日志。本次试玩禁止自动重新打开最近存档，工具未退出当前存档。请检查日志窗口后重试。')
+        self.step(reason, **details)
         self.leave_editor()
         self.open_save_list()
         time.sleep(1)
@@ -994,8 +998,7 @@ class Run:
         # fresh sandbox; so do that here once, by leaving the save and entering it again, before giving up.
         if not getattr(self, '_reopened_for_log', False):
             self._reopened_for_log = True
-            self.step('log-window-blank-reopening-save')
-            self.reopen_last_save()
+            self.reopen_last_save('log-window-blank-reopening-save')
             return self.open_log_window()
         raise Failed('日志窗口打不开（已截图，重进存档后再试一次也不行）。这种情况偶尔出现，原样再调一次 playtest_start 通常就好。')
 
@@ -1007,8 +1010,7 @@ class Run:
             self.step('log-skipped', reason='没有提供 graphName，不订阅日志')
             return
         if not self.sandbox_drawn():
-            self.step('sandbox-blank', action='重新进入存档')
-            self.reopen_last_save()
+            self.reopen_last_save('sandbox-blank', action='重新进入存档')
             if not self.sandbox_drawn():
                 self.shot('sandbox', 'sandbox-blank')
                 raise Failed('千星沙箱窗口显示不正常（空白）。请手动重开沙箱后再试。')
