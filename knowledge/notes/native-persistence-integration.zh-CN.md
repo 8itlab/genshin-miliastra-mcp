@@ -1,6 +1,22 @@
 # 原生存档与成就接入合同
 
-本页用于独立实验关卡的证据交接。存档端可离线核对已观察的结构体、成员身份、库注册和节点定义，并比较 `f31` 原始记录的哈希与字段形状。官方 7.2 样本提供模板 ID、名称、库注册及单个已注册模板在空槽与单结构体槽中的开关对照。玩家变量及容量公式需要各自的官方编辑器对照。持久性需要跨实例实测。成就端可在已观察的国服 7.1、7.2 GIL 副本中按现有序号更新普通成就名称和计数门槛，7.2 还支持普通成就描述。序号分配、稀有度、开关和极致配置的写入仍须按字段采样。[局内存档离线读回](../native-save-config.zh-CN.md) · [成就配置](achievement-configuration.zh-CN.md)
+本页用于独立实验关卡的证据交接，并记录 TASK-53、TASK-45 的项目接入条件。工具链已能在兼容的国服 `CNRELWin7.2.0` 副本复用官方注册的单槽、单整数存档模板，挂载玩家图并编译调用方的存档读写与普通成就节点。历史官方导入、运行和玩家端观察仍按原候选记录。任意结构或成员的新建与迁移、容量计量公式和跨实例存档恢复仍待取证。[局内存档离线读回](../native-save-config.zh-CN.md) · [成就配置](achievement-configuration.zh-CN.md)
+
+## 离线工具与输入合同
+
+从可信工作区运行 `node scripts/dev/mcp_cli.mjs call <工具名> <参数.json>`，或用相同参数调用 MCP。离线保持 `MILIASTRA_ALLOW_LIVE_WRITE=0`。配置更新、见证复制和原生构图请求传 `testCopyConfirmed: true`，并以本次输入的 SHA-256 和 GIL 内嵌关卡 ID 固定身份。读取 `scene_inspect_save_config` 的 `mapId`、`evidence.fileSha256` 与 `scene_inspect_achievements` 的 `levelIdentity`、`sourceSha256`。改过 GIL 或经官方编辑器保存后，重新读回当前文件。
+
+| 入口 | 用途及边界 |
+| --- | --- |
+| `scene_inspect_save_config`、`scene_validate_save_config` | 用 `mapPath` 读回文件，校验传 `expected`。可读字段用于核对结构、成员、真实注册、模板和槽。声明匹配、结构配置上限和容量是三个独立结果。 |
+| `scene_apply_save_config`、`scene_compare_native_save_upgrade` | 国服 7.2 的更新传 `mapPath`、`mapping: {sourceSha256, levelIdentity}` 和 `template` 内的现有 `templateId`，按需附 `enabled` 或 `entry: {structId, outerLength}`。支持开关、未指派槽的首次绑定、已见长度 `1` 和 `2` 间调整。升级比较接收 `previous`、`candidate` 各自的 `{mapPath, sourceSha256}` 和共用内嵌 `levelIdentity`。缩短有已知风险，已见 `1` 扩至 `2` 的旧档表现仍未知。 |
+| `scene_create_native_save` | 从兼容的未注册国服 7.2 目标出发。`target`、`donor`、`witness` 各传 `{mapPath, sourceSha256, levelIdentity}`。`donor` 另传 `templateId`、`structId`，`witness` 另传 `graphId`。传 `member`、`playerGraph: {name, code}`，可选 `button: {name, key, position}`。工具复用已注册模板，分配并挂载服务器玩家图，编译成功并读回后发布一个副本。 |
+| `scene_copy_native_save_registration` → `scene_add_graph` → `scene_build_native_save_graph` | 分步操作。注册复制使用同一组目标、供体和配置 ID。空图用 `attachToPrefab: "player"` 挂载。构图传当前 `mapPath`、`sourceSha256`、目标内嵌 `levelIdentity`、空槽 `graphId`、见证 `witnessMapPath`、`witnessSha256`、`witnessGraphId`、`code`、`binding: {templateId, structId, member}` 和 `protocol: "native-save-v1"`。跨关卡时显式传对应的 `witnessLevelIdentity`，并通过注册及关联引用核对。 |
+| `scene_copy_native_save_graph` | 同一关卡内复用官方玩家图的完整原始载荷。传 `mapPath`、`witnessMapPath`、`sourceSha256`、`witnessSha256`、共用内嵌 `levelIdentity` 和共用 `graphId`。图槽、名称、玩家挂载、注册和其余关卡上下文须匹配。 |
+| `scene_inspect_achievements`、`scene_apply_achievements`、`scene_copy_issued_achievements` | 先读回已有普通成就真实序号。国服 7.1 和 7.2 支持修改已有普通名称和计数门槛，7.2 也支持描述。复制官方已登记条目限国服 7.2 同关卡的受控前后见证。序号自动分配、开关、稀有度写入及极致配置仍待取证。 |
+| `write_graphs`、`scene_build_native_save_graph`、`scene_create_native_save` 的可选 `achievementBindings` | 绑定限国服 7.2 的已有普通序号。普通图使用 `write_graphs`。同图含原生存档节点时使用原生构图入口。只有实际编译产物与 GIL 读回的成就针脚通过匹配才发布。 |
+
+`achievementBindings` 使用 `{sourceSha256, levelIdentity, configVersion, serials: [{key, serial}]}`。一键创建绑定原始 `target`，分步构图绑定已挂载空图的当前文件。`configVersion` 是调用方维护的业务配置版本，例如 `native-achievement-probe-v1`。GIL 文件版本、关卡 ID 和 SHA-256 各自独立。`serial` 取目标 GIL 已登记值，声明仅包含本次使用的键。源码在服务器事件回调中把 `achievementSerial('业务键')` 作为查询、设置或增量计数方法的第二个参数。`scene_apply_achievements` 返回的 `mapping` 可用于对应输出文件，构图回执的 `achievementBindings` 则绑定本次输出哈希。发生改名、排序、删除重建或官方另存时，按当前配置核对业务键与真实序号，再确定 `configVersion` 和文件身份。[请求参数和源码](../native-save-config.zh-CN.md#在原生存档图中绑定普通成就) · [普通成就映射](achievement-configuration.zh-CN.md#在节点图中绑定普通成就)
 
 ## 按同一候选记录证据
 
@@ -53,7 +69,28 @@
 
 导入后，玩家图的归一化节点指纹与候选相同。首次保存改变了完整节点指纹，重排节点与引脚并更新部分引脚和上下文元数据。三份快照仍有相同的图 ID `1073741825`、52 个节点、67 条连线、四个 MODE 标记和九个启用绑定。以节点序号及引脚类型和索引对齐，连接记录与保留引脚的显式参数值一致。图的拓扑及 MODE 标记可将这次导入和旧图区分开。
 
-此次证据覆盖已注册记录随整图的导入和首次保存。单独重放成就记录、在空白关卡分配新序号、单独移植模板或结构体，以及 MODE 候选重开、运行和跨实例恢复，仍需分别取证。[成就配置](achievement-configuration.zh-CN.md#官方运行与待验) · [局内存档字节证据](../native-save-config.zh-CN.md#字节证据)
+此次证据覆盖已注册记录随整图的导入和首次保存。单独重放成就记录或移植模板、结构体的官方验证，空白关卡中新序号的分配，以及 MODE 候选重开、运行和跨实例恢复，仍需分别取证。[成就配置](achievement-configuration.zh-CN.md#官方运行与待验) · [局内存档字节证据](../native-save-config.zh-CN.md#字节证据)
+
+## 同图存档与普通成就的一键离线候选
+
+2026-11-29 用已合并的 `scene_create_native_save` 和 `scene_build_native_save_graph` 两条入口得到同一份 GIL 字节。下表记录接入所需的参数和历史验证证据。精确复跑需要留存的完整可信调用方源码、官方供体 GIL 和官方节点图见证 GIL，三个输入文件均须匹配表中哈希。具备这些输入后，为本地 GIL 填写实际 `mapPath`，准备 `native-achievement-args.json`，在工具仓库根目录调用。[PR #21](https://github.com/FurinyaWorks/genshin-miliastra-mcp/pull/21) · [一键请求结构](../native-save-config.zh-CN.md#从未注册副本构建原生存档)
+
+```powershell
+$env:MILIASTRA_ALLOW_LIVE_WRITE = '0'
+node scripts/dev/mcp_cli.mjs call scene_create_native_save native-achievement-args.json
+```
+
+| 输入角色 | GIL 内嵌关卡 ID | SHA-256 | 该角色的其他参数 |
+| --- | --- | --- | --- |
+| `target` | `1073742706` | `c33a11a52a8cdc3878cf4ad89edfdfb6b1f2fd4a0ac502fda83308df9f3359b7` | 仓库样本 `tests/fixtures/editor-2026-11-18-terrain-sample.gil`，原生存档尚未注册，已有普通成就序号 `2`，门槛 `10`。 |
+| `donor` | `1073742009` | `f22380868803fd4b0fa1bea54ec73f0956dff8210aba9adf01dfc301ebefb6fa` | `templateId: 1073741825`、`structId: 1077936129`，单槽外长度 `2`。 |
+| `witness` | `1073742010` | `3691f7d0228f0bafa4ca7e5712d734d5b3b2d8c7ef3a373d317fb8aff1e96052` | `graphId: 1073741825`，官方保存的原生读写、列表及结构体节点。 |
+
+本次声明的 `member` 是 `token`，`playerGraph.name` 是 `_GSTS_NativeCreateTimerProbe`，`button` 是 `{"name":"WriteNative101","key":7,"position":[0,-180]}`。`achievementBindings` 固定原始目标哈希与关卡 ID，`configVersion` 为 `native-achievement-probe-v1`，映射 `native.probe.achievement` → `2`。源码用 `__MCP_GRAPH_ID__` 和 `__MCP_GRAPH_NAME__` 声明图身份，用 `__MCP_NATIVE_SAVE_READ__`、`__MCP_NATIVE_SAVE_WRITE__` 读写。入场启动一次 1.5 秒的延迟并读存档。按钮事件写入 `token=101`，同图查询成就、绝对设置 `9`、增量 `1`，再通过另一个 1.5 秒定时器延迟读回。两个读路径均先检查列表非空。写后路径读取 `101` 时进入结算分支。以上为编译及 GIL 接线证据。
+
+输出 SHA-256 为 `a95f65b6871f589593fbff833a7029d017726f96aeb90ddbe58c966e21d42ec1`，图 SHA-256 为 `54dcc1a7043c378d14687054414afdbc5c5ec757da4267b09def97097f7b58dd`。服务器图 `1073741826` 挂载在玩家模板 `1086324737`，共 48 个节点、62 条连线。按钮控件及触发组索引同为 `1073741847`。成就节点 `644`、`645`、`646` 的整数序号针脚均为 `2`，且目标完整 `f25` 逐字节保留。一键回执的 `achievementBindingVerification.sourceSha256` 固定原始目标，`stagedSourceSha256` 为内部分配并挂载空图后的 `6cf50c7def9e25c9c9ccca958211d896cde0c85c4817ed38e0e479370125a73d`。分步构图以此中间文件为输入，最终两条入口的 `achievementBindings.sourceSha256` 都对应产物。
+
+该候选的 `capacity.status` 是 `measured-profile`，`observedUsage` 为 `84`，`documentedLimit` 为 `10000`。`capacity.evidence.sourceSha256` 固定上表供体的归档读取证据，候选自身的 `capacity.evidence.inputPanel` 为 `unknown`。只有输入文件逐字节等于归档 GIL 时，`inputPanel` 才是 `observed`。已有读数 `0`、`42`、`84` 只对应归档配置。该候选官方导入、重开、运行、平台结算、成就启用及跨实例恢复仍为 `unknown`。上节 MODE 的导入输入为 `b9e2f75…`，首次保存后为 `31df2b4…`，对应 52 节点、67 连线的历史候选。[容量报告范围](../native-save-config.zh-CN.md#已归档的面板容量读数)
 
 ## 官方客户端手动试玩
 
@@ -79,5 +116,7 @@ A 证实官方客户端内的成就设置分支与完成态查询可用。结算
 
 - **TASK-53 持久恢复。** 先确认账号实际权益与官方恢复条件。项目候选使用自己的模板及结构体注册证据，并在同一候选验证首次默认值、正常退出后重建、断线、退关、进程回收和旧档增量加载。容量单独记录面板数据量、首次超限拒绝，及超长列表在临场和跨实例读回各保留哪些元素。正式接入需 Owner 另行授权，并在同一候选验证 Run 身份、牌 UID 与升级、遗物计数和随机状态。Boss 历史、跨局留卡、Neow 上局条件和胜利资格按原任务单列。同实例中断恢复由 TASK-76.1 与 TASK-38 承接。
 - **TASK-45 原生成就。** 先确认账号实际成就权限，并由 Owner 逐项批准 46 个候选的条件、名称和图标。正式接入使用项目候选经官方编辑器注册的实际序号。导入后若首次保存更新关卡身份，按新的内嵌 ID、文件哈希和当前序号重建绑定。记录重排、删除重建后的绑定行为。运行证据覆盖触发与查询、重复绝对设置、官方结算、新实例首次读取和重复通知。全部成就在正常可重复游玩中可达，并经官方客户端领取极致成就，才满足该项验收。
+
+同一玩家完成两局验证。第一局在新实例入场时先读 `token` 和成就状态，再触发写入与查询，经官方结果页确认正常结算后离开。第二局进入可证实已重建的实例，首读 `token` 和成就状态，记录结果后退出，全程保持只读。为每局留存实际加载的文件哈希或已发布版本、关卡身份、可核对的实例标识和客户端日志。把同实例短暂掉线重连、退出再进入、进程回收分别记录，项目升级另核对原有身份、已写值和新增项默认值。成就节点返回和上线后玩家页获得记录分别留证。候选静态读回、成就设置分支的打印、结算调用前打印和新实例创建日志分别覆盖各自的步骤。
 
 两项任务在所引的项目基线中已归档为 `Blocked`，各五项验收仍开放。此次工具链在实验副本上的证据独立于正式产品范围、真实账号权益和任务状态。[归档任务及交接基线](https://github.com/FurinyaWorks/Slay-the-Heavens/tree/e7046acc760f5739e068a75eb73a582533a3b2c1/backlog/archive/tasks) · [项目交接](https://github.com/FurinyaWorks/Slay-the-Heavens/blob/e7046acc760f5739e068a75eb73a582533a3b2c1/docs/HANDOFF.md)
