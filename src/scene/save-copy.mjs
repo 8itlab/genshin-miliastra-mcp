@@ -2,12 +2,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {fail} from '../adapter.mjs';
 
-function isolatedSaveDirectory(workspace) {
+export function assertIsolatedSaveWorkspace(workspace) {
   if (typeof workspace !== 'string' || !workspace) fail('INVALID_WORKSPACE', 'A workspace directory is required.');
-  let directory = fs.realpathSync(workspace);
+  const directory = fs.realpathSync(workspace);
   if (directory.split(path.sep).some(part => /^(beyondlocal|beyond_local_save_level)$/i.test(part))) {
     fail('INVALID_WORKSPACE', 'Use a workspace outside the official editor save directories.');
   }
+  return directory;
+}
+
+function isolatedSaveDirectory(workspace) {
+  let directory = assertIsolatedSaveWorkspace(workspace);
   for (const folder of ['scenes', 'saves']) {
     directory = path.join(directory, folder);
     try {

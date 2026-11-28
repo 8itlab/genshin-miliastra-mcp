@@ -577,6 +577,13 @@ register('scene_apply_save_config','Update the one already-registered CNRELWin7.
   applySaveConfigSchema.shape,a=>service.applySaveConfig(a));
 register('scene_copy_native_save_graph','Copy the complete native player graph from an official same-level CNRELWin7.2.0 witness into the existing graph slot of an isolated GIL copy. Requires exact input hashes, matching registration, graph identity and player mount. Verifies static bytes and preserves opaque graph fields.',
   copyNativeSaveGraphSchema.shape,a=>service.copyNativeSaveGraph(a));
+register('scene_build_native_save_graph','Compile trusted Genshin-TS with the existing compiler and lower the native-save-v1 placeholders __MCP_NATIVE_SAVE_READ__ and __MCP_NATIVE_SAVE_WRITE__ using an official CNRELWin7.2.0 witness. Requires exact input hashes, graph identities and a registered integer member binding. Returns a verified workspace GIL copy with offline evidence.',{
+  ...copyNativeSaveGraphSchema.shape,
+  witnessGraphId:graphId,
+  protocol:z.literal('native-save-v1'),
+  code:z.string().min(1).max(200000),
+  binding:z.object({templateId:graphId,structId:graphId,member:z.string().min(1).max(200)}).strict(),
+},a=>service.buildNativeSaveGraph(a));
 register('scene_list_preset_points','List the preset points (预设点) of a save: id, name, position, rotation, and which one players start at. Read-only.',{
   mapPath:z.string().optional()
 },a=>listPresetPoints(a),true);

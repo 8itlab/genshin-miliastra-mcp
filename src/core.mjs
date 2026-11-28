@@ -6,6 +6,8 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { applySaveConfig, inspectSaveConfig, validateSaveConfig } from './scene/save-config.mjs';
 import { copyNativeSaveGraph } from './scene/native-save-graph.mjs';
+import { buildNativeSaveGraph } from './scene/native-save-build.mjs';
+import { assertIsolatedSaveWorkspace } from './scene/save-copy.mjs';
 import { sha, fail, packageRoot, inspectBytes, inspectFile, inspectGia, inject } from './adapter.mjs';
 import { inspectEditorConnection } from './editor-connection.mjs';
 import { inspectCompiledAssetText } from './compiled-text-check.mjs';
@@ -318,6 +320,40 @@ export class Service {
   }
   copyNativeSaveGraph(args) {
     return copyNativeSaveGraph({...args,mapPath:this.assertRead(args.mapPath),witnessMapPath:this.assertRead(args.witnessMapPath)},this.workspace);
+  }
+  async buildNativeSaveGraph(args) {
+    const {code,protocol,testCopyConfirmed,...request}=args;
+    if(testCopyConfirmed!==true||protocol!=='native-save-v1')fail('INVALID_ARGUMENT','Native save graph builds require native-save-v1 and explicit test-copy confirmation.');
+    const codeSha256=sha(code);
+    const mapPath=this.assertRead(request.mapPath),witnessMapPath=this.assertRead(request.witnessMapPath);
+    for(const [role,file,expected] of [['target',mapPath,request.sourceSha256],['witness',witnessMapPath,request.witnessSha256]]){
+      const actual=sha(fs.readFileSync(file));
+      if(actual!==expected)fail('NATIVE_SAVE_BUILD_STALE','The GIL differs from the declared source revision.',{role,reason:'sha256-mismatch',actual});
+    }
+    const workspace=assertIsolatedSaveWorkspace(this.workspace);
+    const scratch=fs.mkdtempSync(path.join(workspace,'.native-save-build-'));
+    const projectId='graph';
+    let compiledGia,compiledIr;
+    try{
+      const compiler=new Service({workspace:scratch,saveRoots:[workspace,...this.saveRoots],allowLive:false});
+      const project=compiler.createProject({projectId,mapPath,targetGraphId:request.graphId});
+      if(project.sourceSha256!==request.sourceSha256)
+        fail('NATIVE_SAVE_BUILD_STALE','The target changed before compilation.',{role:'target',reason:'sha256-mismatch'});
+      compiler.updateLogic({projectId,code});
+      const build=await compiler.buildProject({projectId});
+      if(build.sourceSha256!==codeSha256)fail('STALE_BUILD','The compiler used a different native graph source revision.');
+      compiledGia=compiler.getBuild(projectId,build.buildId).gia;
+      // With one source the pinned compiler emits the IR beside the checked GIA.
+      const irPath=build.giaPath.slice(0,-4)+'.json';
+      if(!fs.lstatSync(irPath,{throwIfNoEntry:false})?.isFile())
+        fail('BUILD_FAILED','The compiled GIA has no matching compiler IR.',{stage:'compiled-ir'});
+      compiledIr=fs.readFileSync(irPath);
+    }finally{
+      if(fs.realpathSync(scratch)!==scratch)
+        fail('INVALID_WORKSPACE','The native graph build workspace changed.');
+      fs.rmSync(scratch,{recursive:true,force:true});
+    }
+    return {...buildNativeSaveGraph({...request,mapPath,witnessMapPath,compiledGia,compiledIr},workspace),codeSha256};
   }
   // What a server graph can call (nodes.d.ts) and listen to (events-payload.d.ts), parsed once into plain records.
   docIndex() {

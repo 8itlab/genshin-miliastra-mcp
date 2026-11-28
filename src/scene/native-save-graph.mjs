@@ -20,6 +20,9 @@ export const copyNativeSaveGraphSchema = z.object({
   outputName: z.string().regex(/^[A-Za-z0-9_-]{1,60}$/).optional(),
 }).strict();
 
+// Shared by graph compilation to resolve an existing slot without changing its context.
+export {graphSlot, playerTemplateOf, readLevel, verifyNativeContext};
+
 function messages(bytes, id) {
   return fields(bytes).filter(part => part.id === id).map(part => {
     if (part.wire !== 2) throw new Error(`Expected message field ${id}.`);

@@ -139,11 +139,59 @@ MILIASTRA_ALLOW_LIVE_WRITE=0 node scripts/dev/mcp_cli.mjs call scene_copy_native
 
 返回 `graphSha256`、`outputSha256`、实际模板与结构 ID、玩家模板 ID及工作区副本路径。重复传入同一参数可复用同字节副本。结果为离线读回，官方导入、运行及持久性均为 `unknown`。TypeScript 编译仍使用 `write_graphs`。
 
+## 从 TypeScript 构建原生玩家存档图
+
+`scene_build_native_save_graph` 将受限的存档读写协议接入普通 Genshin-TS 类型检查和编译。目标使用同一 CNRELWin7.2.0 关卡中已挂到玩家模板的空服务器图，可以用 `scene_add_graph` 在副本中准备图槽。该关卡应已有启用并注册的单槽模板，绑定只有一个整数成员的现有结构。见证使用同一关卡的官方 GIL，提供已保存的 Get、Set、列表和结构体节点及其注册，见证图 ID 可与目标图 ID 不同。
+
+MCP 参数如下。
+
+```json
+{
+  "mapPath": "<目标副本.gil>",
+  "witnessMapPath": "<同关卡官方见证.gil>",
+  "sourceSha256": "<目标 GIL SHA-256>",
+  "witnessSha256": "<见证 GIL SHA-256>",
+  "levelIdentity": "1073742010",
+  "graphId": 1073741826,
+  "witnessGraphId": 1073741825,
+  "binding": {"templateId": 1073741825, "structId": 1077936129, "member": "token"},
+  "protocol": "native-save-v1",
+  "testCopyConfirmed": true,
+  "code": "<完整 Genshin-TS 源码>"
+}
+```
+
+下例的图 ID 和名称对应目标空槽。写入表达式生成单行整数值，写入时替换整个持久化列表。读取先检查列表长度，并在正数分支中读取索引 `0` 的成员。
+
+```ts
+import { g } from 'genshin-ts/runtime/core';
+
+g.server({ id: 1073741826, name: '_GSTS_ExampleSaveGraph' })
+  .on('whenUiControlGroupIsTriggered', (event, f) => {
+    const player = event.eventSourceEntity;
+    const token = 97n - event.uiControlGroupIndex;
+    f.setCustomVariable(player, '__MCP_NATIVE_SAVE_WRITE__', [token], false);
+    const rows = f.getCustomVariable(player, '__MCP_NATIVE_SAVE_READ__').asType('int_list');
+    const rowCount = f.getListLength(rows);
+    if (rowCount > 0n) {
+      const row = f.getCorrespondingValueFromList(rows, 0n);
+      f.printString(f.dataTypeConversion(row + 11n, 'str'));
+    }
+  });
+```
+
+在本地可信工作区用普通 CLI 调用。工具用本轮编译生成的 GIA 和 IR，按见证字节补齐原生针脚，再读回工作区 GIL。参数可选 `outputName` 固定副本文件名。回执包含两个输入哈希、`codeSha256`、图哈希和输出哈希。失败时没有发布的候选，官方导入、运行与跨局持久性均待实测。
+
+```sh
+MILIASTRA_ALLOW_LIVE_WRITE=0 node scripts/dev/mcp_cli.mjs call scene_build_native_save_graph args.json
+```
+
 ## 回归
 
 ```sh
 MILIASTRA_ALLOW_LIVE_WRITE=0 node --test tests/native-save-config.test.mjs
 MILIASTRA_ALLOW_LIVE_WRITE=0 node --test tests/native-save-graph.test.mjs
+MILIASTRA_ALLOW_LIVE_WRITE=0 node --test tests/native-save-build.test.mjs
 ```
 
 覆盖官方负对照、独立合成正例、错误 GIL 种类、镜像/计数冲突、重复 ID、缺失注册与节点定义、错误节点引脚、不可解码节点、模板区指纹、未知模板布局、结构体与成员身份冲突、声明违规及源文件字节保全。合成夹具只提供离线格式覆盖。`npm run test:host` 包含同一声明在 MCP 和薄 CLI 上的读回比对。

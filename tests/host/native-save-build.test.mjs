@@ -1,0 +1,81 @@
+import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import {sha} from '../../src/adapter.mjs';
+import {ROOT, Service} from '../../src/core.mjs';
+import {invokeTool, toolRegistry} from '../../src/tool-registry.mjs';
+
+const name = 'scene_build_native_save_graph';
+const sample = path.join(ROOT, 'tests', 'fixtures', 'editor-2026-11-18-terrain-sample.gil');
+
+function setup(t) {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'miliastra-native-build-host-'));
+  t.after(() => fs.rmSync(workspace, {recursive: true, force: true}));
+  const mapPath = path.join(workspace, 'target.gil'), witnessMapPath = path.join(workspace, 'witness.gil');
+  const bytes = fs.readFileSync(sample);
+  fs.writeFileSync(mapPath, bytes);
+  fs.writeFileSync(witnessMapPath, bytes);
+  const args = {mapPath, witnessMapPath, sourceSha256: sha(bytes), witnessSha256: sha(bytes),
+    levelIdentity: '1073742706', graphId: 1073741825, witnessGraphId: 1073741825,
+    code: "const wrong: number = 'not a number';", binding: {templateId: 1073741825, structId: 1077936129, member: 'token'},
+    protocol: 'native-save-v1', testCopyConfirmed: true};
+  return {workspace, args, bytes};
+}
+
+test('MCP parses the native build protocol and rejects undeclared binary inputs and stale saves before staging', async t => {
+  const {workspace, args} = setup(t);
+  const service = new Service({workspace, saveRoots: [], allowLive: false});
+  const tool = toolRegistry(service).find(tool => tool.name === name);
+  assert.equal(tool.readOnly, false);
+  assert.deepEqual(tool.schema.parse(args), args);
+  for (const override of [{protocol: 'unknown'}, {testCopyConfirmed: false}, {compiledGia: 'base64'}, {compiledIr: '{}'}]) {
+    assert.equal(tool.schema.safeParse({...args, ...override}).success, false);
+  }
+  const entries = fs.readdirSync(workspace);
+  for (const key of ['sourceSha256', 'witnessSha256']) {
+    const failure = await invokeTool(tool, {...args, [key]: '0'.repeat(64)});
+    assert.equal(failure.structuredContent.error.code, 'NATIVE_SAVE_BUILD_STALE');
+    assert.deepEqual(fs.readdirSync(workspace), entries);
+  }
+  const outside = await invokeTool(tool, {...args, witnessMapPath: sample});
+  assert.equal(outside.structuredContent.error.code, 'PATH_OUTSIDE_ROOTS');
+  assert.deepEqual(fs.readdirSync(workspace), entries);
+  const liveDirectory = path.join(workspace, 'BeyondLocal');
+  const liveService = new Service({workspace: liveDirectory, saveRoots: [workspace], allowLive: true});
+  const liveTool = toolRegistry(liveService).find(tool => tool.name === name);
+  const live = await invokeTool(liveTool, args);
+  assert.equal(live.structuredContent.error.code, 'INVALID_WORKSPACE');
+  assert.deepEqual(fs.readdirSync(liveDirectory), []);
+});
+
+test('direct Service calls require the existing copy confirmation and protocol before reading inputs', async t => {
+  const {workspace, args} = setup(t);
+  const service = new Service({workspace, saveRoots: [], allowLive: false});
+  service.assertRead = () => { throw new Error('The service read an input before validating the request'); };
+  const {testCopyConfirmed, ...unconfirmed} = args;
+  for (const request of [unconfirmed, {...args, testCopyConfirmed: false}, {...args, protocol: 'unknown'}]) {
+    await assert.rejects(service.buildNativeSaveGraph(request), {code: 'INVALID_ARGUMENT'});
+  }
+});
+
+test('CLI reports the ordinary compiler diagnostics and publishes no GIL on a type failure', t => {
+  const {workspace, args, bytes} = setup(t);
+  const argsPath = path.join(workspace, 'cli-args.json');
+  fs.writeFileSync(argsPath, JSON.stringify(args));
+  const env = {...process.env, LOCALAPPDATA: workspace, MILIASTRA_WORKSPACE: workspace,
+    MILIASTRA_SAVE_ROOTS: '[]', MILIASTRA_ALLOW_LIVE_WRITE: '0'};
+  const cli = spawnSync(process.execPath, [path.join(ROOT, 'scripts/dev/mcp_cli.mjs'), 'call', name, argsPath], {
+    cwd: ROOT, env, encoding: 'utf8', timeout: 30000, windowsHide: true,
+  });
+  assert.ifError(cli.error);
+  assert.equal(cli.status, 1, cli.stderr || cli.stdout);
+  const {result} = JSON.parse(cli.stdout);
+  assert.equal(result.error.code, 'TYPECHECK_FAILED');
+  assert.match(result.error.details.diagnostics, /TS2322/);
+  assert.equal(fs.existsSync(path.join(workspace, 'scenes', 'saves')), false);
+  assert.ok(!fs.readdirSync(workspace).some(entry => entry.startsWith('.native-save-build-')));
+  for (const file of [args.mapPath, args.witnessMapPath]) assert.deepEqual(fs.readFileSync(file), bytes);
+});
