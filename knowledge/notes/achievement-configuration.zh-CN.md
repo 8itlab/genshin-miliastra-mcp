@@ -89,8 +89,10 @@ console.log(output.mapPath, output.outputSha256, output.changes, reused.changes)
 
 运行 `bc22c307-6ef9-42ec-901c-a5a24ab12a7f` 的输出 SHA-256 为 `ac454f23181dffb6a9c08837206d3336f1f1bc734a80153be76cbfdae9df6a57`。复跑同一产物得到同 SHA-256 和空变更。`scripts/dev/savediff.mjs` 对照只显示序号 2 的名称和门槛字段改变。定向回归覆盖了未知字段逐字节保留、无域、错误容器种类、重复序号、批量、错误 SHA/身份、非法参数、既有输出冲突、重定向输出路径和原件不变。另有并发同参重放和发布后进程退出回归，均复用同字节产物、清理同工作区暂存链接，拒绝工作区外的硬链接。回执 `static-readback-verified` 限定于离线的真实编辑器样本副本读回。
 
-## 官方验证阻塞项
+## 官方运行与待验
 
 旧实验的原生触发、查询和重复绝对设置探针已在固定源 `985346b545beba4a65e50c8b36aa6f858bc8b2eb` 上保全。`run-probe.mjs offline` 重新编译并读回 39 个节点、52 条连线，GIL SHA-256 `13d75d79c55d49a3be4b1b46f25a11feb3303b0a44c16f221a03f35f3780ddd1`。该结果使用合成序号，客户端导入和运行均待验。[旧实验和官方取证步骤](https://github.com/FurinyaDev/Slay-the-Heavens-Fork-A/blob/985346b545beba4a65e50c8b36aa6f858bc8b2eb/experiments/native-persistence-probe/achievements/README.md)
+
+同一独立实验关卡中的官方客户端手动试玩，已在真实序号 `2` 上观察到查询未完成、两次绝对设置 `1`、查询仍未完成、设置到门槛 `2` 后查询已完成，以及进入结算分支。退出再进入及「重新挑战」两项对照的首次查询均未完成。后两次采集时本机存档哈希已偏离基线，「重新挑战」前也没有完成态查询记录。正式启动模式、所用预设、结算结果和部署后的跨实例持久化仍待验。[试验事件与快照证据](native-persistence-integration.zh-CN.md#官方客户端手动试玩)
 
 需要当前授权且独立的官方实验关卡。保存前后文件匹配同一关卡并逐项变更，记录权限与编辑器版本、注册后的序号、新建和删除重建行为、名称/描述/稀有度/计数、两开关、极致图标和校验规则。导入候选后保存重开，核对实际序号、配置、探针绑定和实际设置/查询。再按旧实验矩阵测试真实跨局、跨实例、重复绝对设置、正常结算和官方成就记录。极致成就应使用至少五个普通成就、有效名称和图片的独立用例。当前记录的玩家持久结果为 `unknown`。[官方成就说明](https://act.mihoyo.com/ys/ugc/tutorial/detail/mh65jrr2yj3i) · [执行节点](https://act.mihoyo.com/ys/ugc/tutorial/detail/mhw66orrrfkm) · [查询节点](https://act.mihoyo.com/ys/ugc/tutorial/detail/mhwbqlrw655q)
