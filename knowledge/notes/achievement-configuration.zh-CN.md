@@ -1,0 +1,74 @@
+# 原生成就配置的离线证据
+
+固定基线 `FurinyaWorks/genshin-miliastra-mcp@59c576e41632a6bf6781bbca83a676d0da0374ec`，解码与更新实现 `c186ca1f86244ca5014c1134265b1a3c5014f9b5`，`miliastra-mcp@0.1.0`、`genshin-ts@0.2.2`。所有测试在 Linux 使用 `MILIASTRA_ALLOW_LIVE_WRITE=0`，更新目标为工具工作区下的副本。
+
+## 样本与字段
+
+固定基线包含 48 份官方教学 GIL。14 份缺少外围系统域，14 份存在成就域但无普通条目，20 份包含一个相同的默认普通条目。16 份仓库自有 CN 7.1 编辑器 GIL 也包含该条目。官方指南的设置界面和单项编辑界面显示普通成就「默认成就」、序号 2、耀金、计数 10、总开关开启及极致成就名「默认极致成就」。这些显示值和两个独立来源的 GIL 字段一致。[官方指南](https://act.mihoyo.com/ys/ugc/tutorial/detail/mh65jrr2yj3i) · [设置界面](https://act-webstatic.mihoyo.com/ugc-tutorial/knowledge/cn/zh-cn/mh65jrr2yj3i/2b7cccdb-2865-4386-8630-eac736b78d04.png) · [单项编辑界面](https://act-webstatic.mihoyo.com/ugc-tutorial/knowledge/cn/zh-cn/mh65jrr2yj3i/646ba58e-6932-42cb-ad4b-cd513e367ebc.png)
+
+| 写入前字段路径 | 读回语义 | 样本值 |
+| --- | --- | --- |
+| `f25.f3` | 成就域 | 周边系统内的消息 |
+| `f25.f3.f2` | 总开关 | `1` |
+| `f25.f3.f3` | 极致成就显示名 | `默认极致成就` |
+| `f25.f3.f4[]` | 普通成就条目 | 一条 |
+| `f25.f3.f4[].f1` | 普通成就序号 | `2` |
+| `f25.f3.f4[].f2` | 普通成就名称 | `默认成就` |
+| `f25.f3.f4[].f3` | 普通成就稀有度码 | `1` 对应耀金 |
+| `f25.f3.f4[].f6` | 普通成就计数门槛 | `10` |
+
+[社区格式资料](https://github.com/hang-ZYM/qianxing-format-docs/blob/da39a25cd33c6e5a612e61e1287b3e30d0d9ac09/%E6%89%8B%E5%86%8C/10_%E5%85%B6%E4%BB%96%E5%86%85%E5%AE%B9%E5%9F%9F.md)只为 `f25.f3` 提供定位线索。Ayaya `189cb6aa6f5a060ce5791bc77412f0073cbcc51f` 的外围系统 UI 使用本地项目字段，其本地测试使用自定义变量模拟成就。`miliastra-ugc@e41e6b9f053fbcc078458b4927c867a04e60cc9f` 将外围系统作为不透明数据处理。`dsh-miliastra@8fc64252694d111f917562952a106cce56b6b36d`、`ugc-tool@ec71022c4695a68a1ea45e3ff4337bfd799b8bdc`、`UGC-File-Generate-Utils@fba7c267a3752d3f0108b30020c46868d56acdd5` 未找到可复用的原生成就配置编解码。实现复用本仓库的 wire 读写及来源计算，借用的外部代码和新增第三方依赖均为零。
+
+| 独立可重跑的仓库文件 | SHA-256 |
+| --- | --- |
+| 官方教学 `knowledge/samples/gil/mh3id60oxiqw_信号.gil` | `6334e0fdcefd9dc321f9e046e5a5689b44dc1e8f10b70cb0fd918168886a443b` |
+| 官方无成就域 `knowledge/samples/gil/mh055pi9lit0_特效.gil` | `4be7e7b35e5e518c009a8696c315188a15ebccd6c2aeb946b83386fdff6086d4` |
+| 7.1 编辑器 `tests/fixtures/editor-2026-10-13-camera.gil` | `855599eaa07fda762d5ff34667f3a1de1f7308be6209bc5d125ce3ad36c64a5e` |
+
+## 模块接入与验证
+
+`inspectAchievements({mapPath})` 要求明确的 `.gil` 路径。返回输入 SHA-256、样本中可读的编辑器标识、GIL `f1` 内嵌关卡身份、普通条目、总开关、极致名称和未知字段路径。缺域返回 `configuration: null`。描述、房间结算、极致序号和图片尚未定位，返回 `null`。报告等级为 `offline-gil`。外层容器种类必须为 2。
+
+`applyAchievements(args, workspace)` 接受 `achievementApplySchema` 校验过的声明式更新。它要求明确确认隔离副本，读回 GIL 内嵌身份以核对来源，核对源 SHA-256，且声明中的每个键都通过已有序号绑定。业务配置库持有映射和 `configVersion`，模块返回绑定在产物 SHA-256 上的后继映射。工具只支持 `CNRELWin7.1.0` 已有普通记录的名称和计数门槛实验更新。名称最多 20 个 UTF-16 码元、门槛 1 至 10 是当前离线试验边界，客户端实际值域仍待测。暂缺新序号分配、开关写入、描述、其它稀有度及极致配置的当前编辑器证据。
+
+```sh
+npm ci
+npm run build:core
+MILIASTRA_ALLOW_LIVE_WRITE=0 node --test tests/scene-achievements.test.mjs
+MILIASTRA_ALLOW_LIVE_WRITE=0 npm run test:core
+MILIASTRA_ALLOW_LIVE_WRITE=0 npm test
+MILIASTRA_ALLOW_LIVE_WRITE=0 npm run test:input-offline
+```
+
+```js
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {applyAchievements, inspectAchievements} from './src/scene/achievements.mjs';
+
+const mapPath = 'tests/fixtures/editor-2026-10-13-camera.gil';
+const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'achievement-probe-'));
+const {sourceSha256, levelIdentity} = inspectAchievements({mapPath});
+const args = {
+  mapPath,
+  testCopyConfirmed: true,
+  mapping: {
+    sourceSha256,
+    levelIdentity,
+    configVersion: 'probe-v1',
+    serials: [{key: 'probe.first', serial: 2}],
+  },
+  definitions: [{key: 'probe.first', name: 'EXP 成就验证', threshold: 2}],
+};
+const output = applyAchievements(args, workspace);
+const reused = applyAchievements({...args, mapPath: output.mapPath, mapping: output.mapping}, workspace);
+console.log(output.mapPath, output.outputSha256, output.changes, reused.changes);
+```
+
+运行 `bc22c307-6ef9-42ec-901c-a5a24ab12a7f` 的输出 SHA-256 为 `ac454f23181dffb6a9c08837206d3336f1f1bc734a80153be76cbfdae9df6a57`。复跑同一产物得到同 SHA-256 和空变更。`scripts/dev/savediff.mjs` 对照只显示序号 2 的名称和门槛字段改变。定向回归覆盖了未知字段逐字节保留、无域、错误容器种类、重复序号、批量、错误 SHA/身份、非法参数、既有输出冲突、重定向输出路径和原件不变。另有并发同参重放和发布后进程退出回归，均复用同字节产物、清理同工作区暂存链接，拒绝工作区外的硬链接。回执 `static-readback-verified` 限定于离线的真实编辑器样本副本读回。
+
+## 官方验证阻塞项
+
+旧实验的原生触发、查询和重复绝对设置探针已在固定源 `985346b545beba4a65e50c8b36aa6f858bc8b2eb` 上保全。`run-probe.mjs offline` 重新编译并读回 39 个节点、52 条连线，GIL SHA-256 `13d75d79c55d49a3be4b1b46f25a11feb3303b0a44c16f221a03f35f3780ddd1`。该结果使用合成序号，客户端导入和运行均待验。[旧实验和官方取证步骤](https://github.com/FurinyaDev/Slay-the-Heavens-Fork-A/blob/985346b545beba4a65e50c8b36aa6f858bc8b2eb/experiments/native-persistence-probe/achievements/README.md)
+
+需要当前授权且独立的官方实验关卡。保存前后文件匹配同一关卡并逐项变更，记录权限与编辑器版本、注册后的序号、新建和删除重建行为、名称/描述/稀有度/计数、两开关、极致图标和校验规则。导入候选后保存重开，核对实际序号、配置、探针绑定和实际设置/查询。再按旧实验矩阵测试真实跨局、跨实例、重复绝对设置、正常结算和官方成就记录。极致成就应使用至少五个普通成就、有效名称和图片的独立用例。当前记录的玩家持久结果为 `unknown`。[官方成就说明](https://act.mihoyo.com/ys/ugc/tutorial/detail/mh65jrr2yj3i) · [执行节点](https://act.mihoyo.com/ys/ugc/tutorial/detail/mhw66orrrfkm) · [查询节点](https://act.mihoyo.com/ys/ugc/tutorial/detail/mhwbqlrw655q)

@@ -8,6 +8,7 @@ import { inspectSaveConfig, validateSaveConfig } from './scene/save-config.mjs';
 import { sha, fail, packageRoot, inspectBytes, inspectFile, inspectGia, inject } from './adapter.mjs';
 import { inspectEditorConnection } from './editor-connection.mjs';
 import { inspectCompiledAssetText } from './compiled-text-check.mjs';
+import { applyAchievements, inspectAchievements } from './scene/achievements.mjs';
 
 export const ROOT=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 // Where the pinned dependencies are. In a source checkout that is node_modules of this folder; installed from npm
@@ -116,6 +117,12 @@ export class Service {
     return {maps,...(twice.length?{note:'Several saves share a name ('+twice.slice(0,5).join(', ')+'): sameName on each says how many. When a save is meant by its name alone, ask which one, or take the newest and say so.'}:{})};
   }
   inspectMap({mapPath}) {return inspectFile(this.assertRead(mapPath));}
+  inspectAchievements({mapPath}) {
+    return inspectAchievements({mapPath:this.assertRead(mapPath)});
+  }
+  applyAchievements(args) {
+    return applyAchievements({...args,mapPath:this.assertRead(args.mapPath)},this.workspace);
+  }
   createProject({projectId,mapPath,targetGraphId}) {
     const dir=this.project(projectId);if(exists(dir))fail('PROJECT_EXISTS','Choose another project ID.');
     const source=this.assertRead(mapPath),bytes=fs.readFileSync(source),info=inspectBytes(bytes);
