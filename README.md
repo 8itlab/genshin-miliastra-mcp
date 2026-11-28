@@ -174,6 +174,8 @@ AI 做出来的东西写在存档的副本里；试玩时工具把副本导入�
 | `search_knowledge` / `read_knowledge` | 离线搜索官方综合指南、教程、常见问题、48 份官方教学存档的拆解和教学视频文字稿（`knowledge/`）；总结见 [千星奇域是怎么搭游戏的](docs/HOW_MILIASTRA_BUILDS_GAMES.zh-CN.md) |
 | `scene_get_terrain` / `scene_set_terrain` | 地形：读每格的高度和材质；抬高挖低、换材质（草地岩壁、砌石墙、沙、雪、地砖）、放水、踩路、切台阶，做崖、台地、水池和小溪 |
 | `scene_get_level_settings` | 读关卡设置：仇恨类型、仇恨转移倍率、关卡时钟的起始时刻和流速（改用 `scene_set_level_settings`，见下面“搭场景”） |
+| `scene_copy_native_save_registration` | 从真实见证复制已启用的单槽、单整数原生存档注册到兼容的国服 7.2 实验副本，静态读回模板、结构及节点注册 |
+| `scene_copy_issued_achievements` | 核对调用方提供的同关卡国服 7.2 GIL 证据对，再将其中新增的普通成就原始记录复制到同关卡的隔离副本，返回静态读回 |
 | `scene_batch` | 一次调用里依次做一串 `scene_*` 改动，每一步用上一步返回的存档，后面的步骤能引用前面返回的编号；哪一步失败就停在哪一步并说明原因 |
 | `write_graphs` | 写节点图：一次调用把一张或多张图的源码类型检查、编译、写进存档副本（三十七张图约二十秒），返回可以试玩的存档和每张图的节点数；哪张编译不过就停在哪张并报出错误；只改了几张就只发那几张。早先分五步做的那组工具（建项目、改源码、构建、预览、写入）默认不再列出，要用时设环境变量 `MILIASTRA_STEP_TOOLS=1` |
 | `list_editor_windows` | 枚举原神与千星沙箱窗口、实际窗口 ID 和坐标 |

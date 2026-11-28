@@ -10,6 +10,8 @@ import { launchRunner } from './playtest.mjs';
 import { effectCatalog, soundCatalog, musicCatalog, creatureAnimations } from './scene/media.mjs';
 import { searchKnowledge, readKnowledge } from './knowledge.mjs';
 import { achievementApplySchema } from './scene/achievements.mjs';
+import { issuedAchievementTransferSchema } from './scene/issued-achievement-transfer.mjs';
+import { copyNativeSaveRegistrationSchema } from './scene/native-save-registration.mjs';
 import { imageCatalog } from './scene/images.mjs';
 import { applySaveConfigSchema, inspectSaveConfigSchema, validateSaveConfigSchema } from './scene/save-config.mjs';
 import { copyNativeSaveGraphSchema } from './scene/native-save-graph.mjs';
@@ -50,6 +52,8 @@ register('scene_inspect_achievements','Read observed achievement definitions and
   {mapPath:z.string().min(1)},a=>service.inspectAchievements(a),true);
 register('scene_apply_achievements','Update existing ordinary achievement names or thresholds in an isolated CNRELWin7.1.0 or CNRELWin7.2.0 test GIL, or descriptions in CNRELWin7.2.0. Requires the observed source hash, level identity and native serial bindings. Produces a workspace copy with static readback.',
   achievementApplySchema.shape,a=>service.applyAchievements(a));
+register('scene_copy_issued_achievements','Copy one ordinary CNRELWin7.2.0 achievement with its native serial from a caller-supplied same-level before-and-after GIL pair. Requires three exact hashes and an isolated test-copy confirmation. Produces a workspace copy with static readback.',
+  issuedAchievementTransferSchema.shape,a=>service.copyIssuedAchievements(a));
 register('create_project','Copy a saved map into an isolated project; preserve original. Target graph may be absent until editor setup is completed.',{projectId,mapPath:z.string(),targetGraphId:graphId.optional()},a=>service.createProject(a));
 register('get_project','Read current source, configured target and working map summary.',{projectId},a=>service.getProject(a),true);
 register('update_logic','Replace src/main.ts with Genshin-TS code. Only one graph per project in this MVP. Imports use genshin-ts/runtime/core without .js.',{projectId,code:z.string().min(1).max(200000),targetGraphId:graphId.optional()},a=>service.updateLogic(a));
@@ -575,6 +579,8 @@ register('scene_validate_save_config','Compare expected structure or local-save 
   validateSaveConfigSchema.shape,a=>service.validateSaveConfig(a),true);
 register('scene_apply_save_config','Update the one already-registered CNRELWin7.2.0 template with a recognized slot. Set enabled, bind an unassigned entry to an existing registered one-integer structure, or change the bound length between 1 and 2. Publishes a workspace copy after static readback.',
   applySaveConfigSchema.shape,a=>service.applySaveConfig(a));
+register('scene_copy_native_save_registration','Copy an observed CNRELWin7.2.0 enabled single-slot native save registration from a pinned GIL donor into a compatible test GIL with no native save registration. Requires exact input hashes, declared identities and an isolated test-copy confirmation. Verifies the copied registration statically.',
+  copyNativeSaveRegistrationSchema.shape,a=>service.copyNativeSaveRegistration(a));
 register('scene_copy_native_save_graph','Copy the complete native player graph from an official same-level CNRELWin7.2.0 witness into the existing graph slot of an isolated GIL copy. Requires exact input hashes, matching registration, graph identity and player mount. Verifies static bytes and preserves opaque graph fields.',
   copyNativeSaveGraphSchema.shape,a=>service.copyNativeSaveGraph(a));
 register('scene_build_native_save_graph','Compile trusted Genshin-TS with the existing compiler and lower the native-save-v1 placeholders __MCP_NATIVE_SAVE_READ__ and __MCP_NATIVE_SAVE_WRITE__ using an official CNRELWin7.2.0 witness. Requires exact input hashes, graph identities and a registered integer member binding. Returns a verified workspace GIL copy with offline evidence.',{

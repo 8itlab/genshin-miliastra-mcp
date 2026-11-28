@@ -7,11 +7,13 @@ import { fileURLToPath } from 'node:url';
 import { applySaveConfig, inspectSaveConfig, validateSaveConfig } from './scene/save-config.mjs';
 import { copyNativeSaveGraph } from './scene/native-save-graph.mjs';
 import { buildNativeSaveGraph } from './scene/native-save-build.mjs';
+import { copyNativeSaveRegistration, copyNativeSaveRegistrationSchema } from './scene/native-save-registration.mjs';
 import { assertIsolatedSaveWorkspace } from './scene/save-copy.mjs';
 import { sha, fail, packageRoot, inspectBytes, inspectFile, inspectGia, inject } from './adapter.mjs';
 import { inspectEditorConnection } from './editor-connection.mjs';
 import { inspectCompiledAssetText } from './compiled-text-check.mjs';
 import { applyAchievements, inspectAchievements } from './scene/achievements.mjs';
+import { copyIssuedAchievements, issuedAchievementTransferSchema } from './scene/issued-achievement-transfer.mjs';
 
 export const ROOT=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 // Where the pinned dependencies are. In a source checkout that is node_modules of this folder; installed from npm
@@ -125,6 +127,15 @@ export class Service {
   }
   applyAchievements(args) {
     return applyAchievements({...args,mapPath:this.assertRead(args.mapPath)},this.workspace);
+  }
+  copyIssuedAchievements(args) {
+    const parsed=issuedAchievementTransferSchema.safeParse(args);
+    if(!parsed.success)fail('INVALID_ARGUMENT','Invalid issued achievement copy arguments.',{issues:parsed.error.issues});
+    const workspace=assertIsolatedSaveWorkspace(this.workspace);
+    const {mapPath,witnessBefore,witnessAfter,...request}=parsed.data;
+    return copyIssuedAchievements({...request,mapPath:this.assertRead(mapPath),
+      witnessBefore:{...witnessBefore,mapPath:this.assertRead(witnessBefore.mapPath)},
+      witnessAfter:{...witnessAfter,mapPath:this.assertRead(witnessAfter.mapPath)}},workspace);
   }
   createProject({projectId,mapPath,targetGraphId}) {
     const dir=this.project(projectId);if(exists(dir))fail('PROJECT_EXISTS','Choose another project ID.');
@@ -317,6 +328,14 @@ export class Service {
   }
   applySaveConfig(args) {
     return applySaveConfig({...args,mapPath:this.assertRead(args.mapPath)},this.workspace);
+  }
+  copyNativeSaveRegistration(args) {
+    const parsed=copyNativeSaveRegistrationSchema.safeParse(args);
+    if(!parsed.success)fail('INVALID_ARGUMENT','Invalid native save registration copy arguments.',{issues:parsed.error.issues});
+    const workspace=assertIsolatedSaveWorkspace(this.workspace);
+    const {target,donor,...request}=parsed.data;
+    return copyNativeSaveRegistration({...request,target:{...target,mapPath:this.assertRead(target.mapPath)},
+      donor:{...donor,mapPath:this.assertRead(donor.mapPath)}},workspace);
   }
   copyNativeSaveGraph(args) {
     return copyNativeSaveGraph({...args,mapPath:this.assertRead(args.mapPath),witnessMapPath:this.assertRead(args.witnessMapPath)},this.workspace);

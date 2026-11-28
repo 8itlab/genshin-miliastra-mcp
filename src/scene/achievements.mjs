@@ -143,6 +143,8 @@ export function inspectAchievements({mapPath}) {
   return inspectBytes(file, bytes);
 }
 
+export {inspectBytes as inspectAchievementBytes};
+
 const stableKey = z.string().min(1).max(100).regex(/^\S+$/u);
 const validText = value => value.isWellFormed() && !/[\p{Cc}]/u.test(value);
 const definitionSchema = z.object({

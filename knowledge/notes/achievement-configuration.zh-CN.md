@@ -52,10 +52,20 @@
 
 空普通成就表里的序号绑定请求返回 `ACHIEVEMENT_BINDING_REQUIRED`，缺少成就域或编辑器版本未经验证时返回 `ACHIEVEMENT_LAYOUT_UNSUPPORTED`。自动新建和序号分配仍待官方编辑器前后样本验证。极致名称可离线读取，写入仍待逐项变更样本。两个开关、其它稀有度、极致序号及图片的格式仍为 `unknown`。
 
+### 同关卡复用已登记的普通成就
+
+`scene_copy_issued_achievements` 接受 `mapPath`、`sourceSha256`、`levelIdentity`、`witnessBefore`、`witnessAfter`、`serials` 和 `testCopyConfirmed: true`，可选 `outputName`。两个见证都使用 `{mapPath, sha256}`，三个文件都必须带同一 `levelIdentity` 和关卡标题。见证来源由调用方提供，回执的 `witnessOrigin` 为 `caller-supplied`。工具核对三个 SHA-256 及存档内可见的变化。
+
+当前使用国服 `CNRELWin7.2.0` 的非空普通成就列表。见证后件须比前件仅追加一条默认普通记录，原生序号取自该记录，名称为「默认成就」、门槛为 `10`、稀有度和描述省略。除成就域和 `f46`，其余见证根字段须原样保持。`f46` 有五条观察到的记录，只有首条的值发生变化。`serials` 填该一个序号。目标须保留同一见证的非普通成就域、原有共同记录及其顺序、`f21` 和前后件任一完整 `f46`。目标中的其它记录、外围、图和存档模板逐字节保持。
+
+输出写入隔离工作区，`copied`、`identical` 分别列出本次复制及已有相同原始字节的序号。读回校验在副本发布前完成，回执包含输入和输出哈希、两个见证哈希及完整可读成就配置。相同输入重复执行返回同一产物。将旧产物用作新目标时，指定独立的 `outputName`，输出须与三个输入分别为不同文件。缺域、空的见证列表、内容不同的共同序号、未知 `f21` 或 `f46` 和不符的新增形态均拒绝。自动分配、跨关卡复用、新建空白成就域及该副本官方导入和运行仍为待验。
+
+独立实验关卡 `1073742009` 的受控 `0001` 到 `0002` 见证中，序号 `3` 的副本 SHA-256 为 `66c38e3b25e3a9a9f8023f3d64fcab706e75aef5919d394ea36baadeb6f7b645`，成就域与官方后件相同，输出的其它根字段与目标前件相同。相同输入和已存在该记录的目标均通过幂等验证。之后把序号 `3` 的描述改为 `EXP desc` 的真实保存作为目标时返回 `ISSUED_ACHIEVEMENT_SERIAL_CONFLICT`。
+
 ```sh
 npm ci
 npm run build:core
-MILIASTRA_ALLOW_LIVE_WRITE=0 node --test tests/scene-achievements.test.mjs
+MILIASTRA_ALLOW_LIVE_WRITE=0 node --test tests/scene-achievements.test.mjs tests/issued-achievement-transfer.test.mjs
 MILIASTRA_ALLOW_LIVE_WRITE=0 node --test tests/host/native-achievements.test.mjs tests/host/mcp-cli.test.mjs
 MILIASTRA_ALLOW_LIVE_WRITE=0 npm run test:core
 MILIASTRA_ALLOW_LIVE_WRITE=0 npm test
