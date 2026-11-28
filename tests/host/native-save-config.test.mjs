@@ -54,18 +54,24 @@ test('MCP save inspection and validation respect the configured read root', asyn
     assert.equal(comparison.structuredContent.status, 'mismatch');
 
     const syntheticPath = path.join(workspace, 'synthetic-readback.gil');
-    const synthetic = nativeSaveConfigFixture({opaqueTemplate:true});
+    const synthetic = nativeSaveConfigFixture({readableTemplate:true});
     writeFileSync(syntheticPath, synthetic);
     const identityArgs = {
-      mapPath: syntheticPath, expected: {structures: [{name: 'TestRow', internalId: 13, fields: [
-        {name: 'schema', type: '整数', memberId: 1}, {name: 'flag', type: '布尔值'},
-        {name: 'label', type: '字符串'}, {name: 'samples', type: '整数列表'},
-      ]}]},
+      mapPath: syntheticPath, expected: {
+        structures: [{name: 'TestRow', internalId: 13, fields: [
+          {name: 'schema', type: '整数', memberId: 1}, {name: 'flag', type: '布尔值'},
+          {name: 'label', type: '字符串'}, {name: 'samples', type: '整数列表'},
+        ]}],
+        template: {name: 'TestTemplate', templateId: 1073741825},
+      },
     };
     const identityResult = await client.callTool({name: validate, arguments: identityArgs});
     assert.equal(identityResult.isError, undefined, JSON.stringify(identityResult.structuredContent));
     assert.equal(identityResult.structuredContent.status, 'verified');
-    assert.equal(identityResult.structuredContent.templateStatus, 'unknown');
+    assert.equal(identityResult.structuredContent.templateStatus, 'observed');
+    assert.deepEqual(identityResult.structuredContent.templates, [
+      {name: 'TestTemplate', templateId: 1073741825, libraryRegistered: true, enabled: null, entries: null},
+    ]);
     assert.equal(identityResult.structuredContent.evidence.saveLibrary.sections[0].templateRecords.length, 1);
     const argsPath = path.join(workspace, 'identity.json');
     writeFileSync(argsPath, JSON.stringify(identityArgs));

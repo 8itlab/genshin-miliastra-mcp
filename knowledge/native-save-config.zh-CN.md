@@ -35,7 +35,7 @@ JS
 
 - `inspectSaveConfig` 核对 GIL 文件种类 `2`，读取地图标识、`f10.f6` 双镜像结构体、配置 ID、内部索引、成员 ID 和类型。默认值当前解码 GUID、整数、布尔值、浮点数、字符串和整数列表的已知载荷形态。其余类型或未识别值标作 `unknown`。整数列表可读回 `encodedDefaultLength`，平台 `innerLength` 仍待实测。
 - `libraryRegistered` 表示已观察布局中的 `f6` 库条目是否按配置 ID 注册。无该区或无法读取返回 `null`。`nodeReferences` 给出 `f10.f2` 中结构体 ID 同时匹配角色链接和有类型节点引脚的拼装、拆分和修改定义 ID。
-- 模板区没有模板记录时返回 `templateStatus: "absent"`。有 `f31.f1` 记录或未识别布局时返回 `"unknown"`。用 `evidence.templateRecordCount` 区分记录存在与缺少可解码字段。模板 ID、具体条目、启用状态和玩家变量待独立取证。
+- 模板区没有模板记录时返回 `templateStatus: "absent"`。模板 ID、名称可读时返回 `"observed"`，并通过 `f6` 中类型 `31` 页签的 `4400` 条目核对注册。遇到无法读回的记录、未知布局，或没有模板记录却存在 `4400` 注册时，返回 `"unknown"`，可读记录仍保留在 `templates`。具名模板可只声明 `expected.template.name` 和可选 `templateId`，用于核对身份、名称和注册。具体条目、启用状态和玩家变量仍待取证。
 - 对比同一实验关卡连续导出时，查看 `evidence.saveLibrary`。它记录根字段 `f31` 的有无，每个 `f31` 与 `f31.f1` 完整 wire 字段的 SHA-256，以及其直接子字段的编号、线型和次数。`fields: null` 表示对应载荷无法解析为 Protobuf 字段。遇到无法读取或重复的 `f31`，`templateRecordCount` 为 `null`，仍可核对独立可读的结构体证据。指纹变化只表明字节变化。
 - `validateSaveConfig` 逐项返回 `verified`、`mismatch` 或 `unknown`。每个声明的结构体还须有库注册和三个各自唯一的结构体节点定义。任何已知不符时总状态为 `mismatch`，其余无法核对的声明为 `unknown`。`verified` 只覆盖调用的 GIL 与声明。`evidence.fileSha256` 是读取时的文件哈希，`officialImport` 与 `persistence` 为 `unknown`。
 - 声明校验拒绝未知字段类型、重复结构体名称或 ID、重复成员名称、错误默认值及超过已声明内层长度的默认列表。采用公开的结构体成员数 `50`、模板结构体条目数 `100`、外层长 `200`。参考 [编辑项范围限制](https://act.mihoyo.com/ys/ugc/tutorial/detail/mh74ae9fsg8i)。
@@ -48,8 +48,9 @@ JS
 | MCP 仓库 48 个教学 `.gil`，16 个测试 `.gil` | 64 个均为 GIL 种类 `2`。其中 43 个有空的 `f31`，21 个没有 `f31`。无填充的模板记录。 |
 | Ayaya `ingame_save_structs_bootstrap.gil` | `4c266aee309d6e0b48823e68ca14142fe89ff238bfeed859936764c72fa67289`。`f10` 切片，三个结构体带原生类别 `2`，配置 ID 为 `1077936129`、`1077936130`、`1077936131`，对应的三个角色节点组为 `1610612761–1610612763`、`1610612764–1610612766`、`1610612767–1610612769`。缺完整地图库和模板。固定 Ayaya 源 SHA `189cb6aa6f5a060ce5791bc77412f0073cbcc51f` 的 26 个跟踪 `.gil` 中无填充模板。 |
 | Ayaya 兼容性试验副本 | `4bec12b0069fe87ec51eb8ad7bed4d47552f7d105b16de4b0093f72efb3979f1`。见下文。 |
+| 7.2 隔离关卡首次官方保存 | `c8617e61acb6b10412e8380c3fa48a5d6a5adc0c36f37bf106f3b5193af53775`。`f31.f1.f1` 为模板 ID `1073741825`，`f31.f1.f2.f501` 为编辑器名称「局内存档」，`f6` 的 `31` 类页签新增同 ID 的 `4400` 注册。面板显示启用、容量 `0/10000` 和未选择结构体的占位行，仍缺同模板的关闭和有效条目对照。 |
 
-社区字节调查将 `f31.f1` 指向模板、`f31.f3` 指向试玩数据。现有仓库样本支持空域的检测。模板内容、启用开关、玩家存档变量的原生呈现与更新合同仍缺少正负对照。参考 [固定社区调查](https://github.com/hang-ZYM/qianxing-format-docs/blob/da39a25cd33c6e5a612e61e1287b3e30d0d9ac09/手册/10_其他内容域.md)。
+社区字节调查将 `f31.f1` 指向模板、`f31.f3` 指向试玩数据。仓库教学样本和隔离关卡分别提供空域和模板身份、注册的对照。模板条目、启用开关、玩家存档变量的原生呈现与更新仍缺少逐项对照。参考 [固定社区调查](https://github.com/hang-ZYM/qianxing-format-docs/blob/da39a25cd33c6e5a612e61e1287b3e30d0d9ac09/手册/10_其他内容域.md)。
 
 ## 复跑 Ayaya 兼容性试验
 

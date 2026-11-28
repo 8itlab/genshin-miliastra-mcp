@@ -127,6 +127,50 @@ test('opaque templates, inner lengths, and platform evidence never match by assu
   assert.equal(validateSaveConfig({mapPath,expected:{structures:[row]}}).status,'unknown');
 });
 
+test('template identity and 4400 registration are readable while the switch and slots stay unknown',t=>{
+  const {mapPath,bytes}=fixture(t,{readableTemplate:true});
+  const result=inspectSaveConfig({mapPath});
+  const template={templateId:1073741825,name:'TestTemplate'};
+  assert.equal(result.templateStatus,'observed');
+  assert.deepEqual(result.templates,[{...template,libraryRegistered:true,enabled:null,entries:null}]);
+  assert.equal(result.enabledTemplateId,null);
+  assert.equal(result.capacity.observedUsage,null);
+  assert.equal(validateSaveConfig({mapPath,expected:{template}}).status,'verified');
+  assert.equal(validateSaveConfig({mapPath,expected:{template:{...template,name:'Other'}}}).status,'mismatch');
+  assert.equal(validateSaveConfig({mapPath,expected:{template:{...template,enabled:true,entries:[]}}}).status,'unknown');
+  assert.deepEqual(fs.readFileSync(mapPath),bytes);
+});
+
+test('an opaque record keeps independently readable template identities visible',t=>{
+  const {mapPath}=fixture(t,{readableTemplate:true,opaqueTemplate:true});
+  const result=inspectSaveConfig({mapPath});
+  assert.equal(result.templateStatus,'unknown');
+  assert.equal(result.evidence.templateRecordCount,2);
+  assert.equal(result.templates[0].name,'TestTemplate');
+  assert.ok(result.issues.some(issue=>issue.code==='UNSUPPORTED_SAVE_TEMPLATE_RECORD'));
+  assert.equal(validateSaveConfig({mapPath,expected:{template:{name:'TestTemplate'}}}).status,'unknown');
+});
+
+test('a readable template with no 4400 library registration fails validation',t=>{
+  const {mapPath}=fixture(t,{readableTemplate:true,templateRegistered:false});
+  const result=validateSaveConfig({mapPath,expected:{template:{name:'TestTemplate'}}});
+  assert.equal(result.templateStatus,'observed');
+  assert.equal(result.templates[0].libraryRegistered,false);
+  assert.equal(result.checks.find(c=>c.path==='template.libraryRegistered').status,'mismatch');
+});
+
+test('a 4400 registration prevents validating template absence when the template section is empty',t=>{
+  const {mapPath,bytes}=fixture(t,{readableTemplate:true});
+  const altered=wrap(bytes,replace(container(bytes),31,2,Buffer.alloc(0)));
+  fs.writeFileSync(mapPath,altered);
+  const result=validateSaveConfig({mapPath,expected:{template:null}});
+  assert.equal(result.templateStatus,'unknown');
+  assert.equal(result.evidence.templateRecordCount,0);
+  assert.equal(result.checks.find(c=>c.path==='template').status,'unknown');
+  assert.ok(result.issues.some(issue=>issue.code==='ORPHAN_SAVE_TEMPLATE_REGISTRATION'));
+  assert.deepEqual(fs.readFileSync(mapPath),altered);
+});
+
 test('conflicting mirror records, duplicate IDs and unknown kinds never validate',t=>{
   for(const options of [{inconsistent:true},{duplicate:true},{unknownKind:true},{invalidMemberCount:true}]){
     const {mapPath}=fixture(t,options);

@@ -32,8 +32,9 @@ function unique(values,key){return new Set(values.map(v=>v[key])).size===values.
 function uniqueDeclaredIds(values,key){return unique(values.filter(value=>value[key]!==undefined),key);}
 const structure=z.object({name,structId:id.optional(),internalId:id.optional(),fields:z.array(member).max(50)
   .refine(v=>unique(v,'name')&&uniqueDeclaredIds(v,'memberId'),'Duplicate member name or ID.').optional()}).strict();
-const template=z.object({name,enabled:z.boolean(),entries:z.array(z.object({structure:name,outerLength:z.number().int().min(1).max(200)}).strict())
-  .max(100).refine(v=>unique(v,'structure'),'Duplicate template structure.')}).strict();
+const template=z.object({name,templateId:id.optional(),enabled:z.boolean().optional(),
+  entries:z.array(z.object({structure:name,outerLength:z.number().int().min(1).max(200)}).strict())
+    .max(100).refine(v=>unique(v,'structure'),'Duplicate template structure.').optional()}).strict();
 const expected=z.object({structures:z.array(structure).max(999).refine(v=>unique(v,'name')&&uniqueDeclaredIds(v,'structId')&&uniqueDeclaredIds(v,'internalId'),
   'Duplicate structure name or ID.').optional(),template:template.nullable().optional()}).strict().refine(v=>v.structures!==undefined||v.template!==undefined,
   'Give structures or a template expectation.');
@@ -156,18 +157,28 @@ function readNodeReference(record){
   if(!nodeId)throw new Error('Missing node ID on a named structure node.');
   return {role,structId:number(target),nodeId:number(nodeId)};
 }
-function readLibrary(data){
+function readLibrary(data,tabKind,recordKind){
   const listed=new Set();
   for(const entry of wireFields(fields(data),1,2)){
     const parts=fields(entry.data);
-    if(optional(parts,1,0)!==29n)continue;
+    if(optional(parts,1,0)!==tabKind)continue;
     const tabs=[sub(parts,3),...wireFields(sub(parts,2),4,2).map(t=>fields(t.data))];
     for(const tab of tabs)for(const item of wireFields(tab,5,2)){
       const row=fields(item.data);
-      if(optional(row,1,0)===4100n)listed.add(number(optional(row,2,0)));
+      if(optional(row,1,0)===recordKind)listed.add(number(optional(row,2,0)));
     }
   }
   return listed;
+}
+
+function readRegistration(root,tabKind,recordKind,issueCode,issues){
+  try{
+    const library=optional(root,6,2);
+    return library===undefined?null:readLibrary(library,tabKind,recordKind);
+  }catch(error){
+    issues.push({code:issueCode,reason:error.message});
+    return null;
+  }
 }
 
 function fieldLayout(parts){
@@ -186,12 +197,29 @@ function tryFields(data){
   try{return fields(data);}catch{return null;}
 }
 
+function readTemplateIdentity(parts,registered){
+  const templateId=number(optional(parts,1,0));
+  const name=text(optional(sub(parts,2),501,2));
+  if(!templateId||!name)throw new Error('Missing template ID or name.');
+  return {templateId,name,libraryRegistered:registered?.has(templateId)??null,enabled:null,entries:null};
+}
+
 // Fingerprint wire records for comparing consecutive editor exports without exposing their contents.
 function inspectSaveLibrary(root,issues){
-  const sections=root.filter(f=>f.id===31).map(section=>{
+  const templates=[];
+  const registered=readRegistration(root,31n,4400n,'UNSUPPORTED_SAVE_TEMPLATE_LIBRARY',issues);
+  let unreadableRecords=false;
+  const sections=root.filter(f=>f.id===31).map((section,sectionIndex)=>{
     const parts=section.wire===2?tryFields(section.data):null;
-    const templateRecords=parts&&parts.filter(f=>f.id===1&&f.wire===2).map(record=>{
+    const templateRecords=parts&&parts.filter(f=>f.id===1&&f.wire===2).map((record,index)=>{
       const nested=tryFields(record.data);
+      try{
+        if(nested===null)throw new Error('Expected a template record message.');
+        templates.push(readTemplateIdentity(nested,registered));
+      }catch(error){
+        unreadableRecords=true;
+        issues.push({code:'UNSUPPORTED_SAVE_TEMPLATE_RECORD',sectionIndex,index,reason:error.message});
+      }
       return {wireSha256:sha(record.raw),fields:nested&&fieldLayout(nested)};
     });
     return {wireType:section.wire,wireSha256:sha(section.raw),fields:parts&&fieldLayout(parts),templateRecords};
@@ -200,7 +228,13 @@ function inspectSaveLibrary(root,issues){
   if(unsupported)issues.push({code:'UNSUPPORTED_SAVE_LIBRARY_LAYOUT',path:'f31'});
   const templateRecordCount=unsupported?null:(sections[0]?.templateRecords.length??0);
   const unknownTemplateLayout=sections.some(section=>section.fields?.some(f=>f.wireType!==2||![1,3].includes(f.number)));
-  return {templateStatus:unsupported||templateRecordCount||unknownTemplateLayout?'unknown':'absent',templateRecordCount,
+  const duplicateIds=!unique(templates,'templateId');
+  if(duplicateIds)issues.push({code:'AMBIGUOUS_SAVE_TEMPLATE_IDS'});
+  const orphanRegistration=templateRecordCount===0&&!unknownTemplateLayout&&registered?.size>0;
+  if(orphanRegistration)issues.push({code:'ORPHAN_SAVE_TEMPLATE_REGISTRATION',templateIds:[...registered]});
+  const unresolved=unsupported||unreadableRecords||unknownTemplateLayout||duplicateIds||orphanRegistration;
+  const templateStatus=unresolved?'unknown':templates.length?'observed':'absent';
+  return {templates,templateStatus,templateRecordCount,
     saveLibrary:{status:unsupported?'unknown':sections.length?'observed':'absent',sections}};
 }
 
@@ -229,21 +263,17 @@ function readConfig(mapPath){
   if(!unique(refs,'nodeId'))nodeIssues.push({code:'AMBIGUOUS_STRUCTURE_NODE_IDS'});
   issues.push(...nodeIssues);
   const nodeReferenceStatus=nodeIssues.length?'unknown':'observed';
-  let registered;
-  try{
-    const library=optional(root,6,2);
-    if(library!==undefined)registered=readLibrary(library);
-  }catch(error){issues.push({code:'UNSUPPORTED_STRUCTURE_LIBRARY',reason:error.message});}
+  const registered=readRegistration(root,29n,4100n,'UNSUPPORTED_STRUCTURE_LIBRARY',issues);
   const structures=native.map(({native:_,...row})=>{
     const nodeReferences={assemble:[],split:[],modify:[]};
     for(const ref of refs)if(ref.structId===row.structId)nodeReferences[ref.role].push(ref.nodeId);
     return {...row,libraryRegistered:registered?registered.has(row.structId):null,nodeReferences,nodeReferenceStatus};
   });
-  const {templateStatus,templateRecordCount,saveLibrary}=inspectSaveLibrary(root,issues);
+  const {templates,templateStatus,templateRecordCount,saveLibrary}=inspectSaveLibrary(root,issues);
   const mapId=optional(root,1,0)?.toString()??null,mapName=optional(root,2,2);
-  return {mapPath,mapId,mapName:mapName?text(mapName):null,structures,structureStatus,templates:[],
+  return {mapPath,mapId,mapName:mapName?text(mapName):null,structures,structureStatus,templates,
     templateStatus,enabledTemplateId:null,
-    capacity:{...capacity},issues,evidence:{kind:'offline-gil',decoderVersion:2,gilSchema:bytes.readUInt32BE(4),
+    capacity:{...capacity},issues,evidence:{kind:'offline-gil',decoderVersion:3,gilSchema:bytes.readUInt32BE(4),
       fileSha256:sha(bytes),templateRecordCount,saveLibrary,officialImport:'unknown',persistence:'unknown'}};
 }
 
@@ -295,17 +325,35 @@ function compareStructures(config,expected,checks){
   }
 }
 
+function compareTemplate(config,expected,checks){
+  if(expected===null){
+    const status=config.templateStatus==='absent'?'verified':config.evidence.templateRecordCount>0?'mismatch':'unknown';
+    checks.push({path:'template',status});
+    return;
+  }
+  if(config.templateStatus!=='observed'){
+    checks.push({path:'template',status:config.templateStatus==='absent'?'mismatch':'unknown'});
+    return;
+  }
+  const matches=config.templates.filter(row=>expected.templateId===undefined?row.name===expected.name:row.templateId===expected.templateId);
+  if(matches.length!==1){
+    checks.push({path:'template',status:matches.length?'unknown':'mismatch'});
+    return;
+  }
+  const actual=matches[0];
+  checks.push({path:'template.name',status:actual.name===expected.name?'verified':'mismatch',actual:actual.name,expected:expected.name});
+  if(expected.templateId!==undefined)checks.push({path:'template.templateId',status:'verified',actual:actual.templateId,expected:expected.templateId});
+  checks.push({path:'template.libraryRegistered',status:actual.libraryRegistered===null?'unknown':actual.libraryRegistered?'verified':'mismatch',
+    actual:actual.libraryRegistered,expected:true});
+  if(expected.enabled!==undefined)checks.push({path:'template.enabled',status:'unknown'});
+  if(expected.entries!==undefined)checks.push({path:'template.entries',status:'unknown'});
+}
+
 export function validateSaveConfig(args){
   const {mapPath,expected}=argumentsOf(validateSaveConfigSchema,args);
   const config=inspectSaveConfig({mapPath}),checks=[];
   if(expected.structures!==undefined)compareStructures(config,expected.structures,checks);
-  if(expected.template!==undefined){
-    const absent=config.templateStatus==='absent',hasRecord=config.evidence.templateRecordCount>0;
-    let status='unknown';
-    if(absent)status=expected.template===null?'verified':'mismatch';
-    else if(hasRecord&&expected.template===null)status='mismatch';
-    checks.push({path:'template',status});
-  }
+  if(expected.template!==undefined)compareTemplate(config,expected.template,checks);
   const status=checks.some(c=>c.status==='mismatch')?'mismatch':checks.some(c=>c.status==='unknown')?'unknown':'verified';
   return {...config,status,checks};
 }

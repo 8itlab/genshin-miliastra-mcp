@@ -564,7 +564,7 @@ register('scene_add_signal','Define a signal (信号) in a copy of a save: a lev
 register('scene_list_signals','List the names of the signals (信号) defined in a save, and what each carries (parameters: name and type, in order). Read-only.',{
   mapPath:z.string().optional()
 },a=>listSignals(a),true);
-register('scene_inspect_save_config','Read observed structures and local-save configuration evidence from a GIL. Template details, capacity and persistence may be unknown.',
+register('scene_inspect_save_config','Read observed structures, local-save template IDs and names, and library registrations from a GIL. Template switches, slots, capacity and persistence may be unknown.',
   inspectSaveConfigSchema.shape,a=>service.inspectSaveConfig(a),true);
 register('scene_validate_save_config','Compare expected structure or local-save configuration with observed GIL evidence. Each check reports verified, mismatch or unknown. Read-only.',
   validateSaveConfigSchema.shape,a=>service.validateSaveConfig(a),true);
