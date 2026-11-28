@@ -25,6 +25,24 @@ function setup(t) {
   return {workspace, args, bytes};
 }
 
+test('MCP capabilities expose the public native persistence and achievement tools', async t => {
+  const {workspace} = setup(t);
+  const service = new Service({workspace, saveRoots: [], allowLive: false});
+  const capabilityTool = toolRegistry(service).find(tool => tool.name === 'get_capabilities');
+  const publicNames = new Set(toolRegistry().map(tool => tool.name));
+  const capabilities = await invokeTool(capabilityTool, {});
+  assert.equal(capabilities.isError, undefined);
+  for (const name of [
+    'scene_inspect_save_config', 'scene_validate_save_config', 'scene_apply_save_config',
+    'scene_compare_native_save_upgrade', 'scene_copy_native_save_registration', 'scene_copy_native_save_graph',
+    'scene_build_native_save_graph', 'scene_create_native_save',
+    'scene_inspect_achievements', 'scene_apply_achievements', 'scene_copy_issued_achievements', 'write_graphs',
+  ]) {
+    assert.ok(publicNames.has(name), `${name} must be in the public MCP registry`);
+    assert.ok(capabilities.structuredContent.supported.includes(name), `${name} must be discoverable in get_capabilities`);
+  }
+});
+
 test('MCP parses the native build protocol and rejects undeclared binary inputs and stale saves before staging', async t => {
   const {workspace, args} = setup(t);
   const service = new Service({workspace, saveRoots: [], allowLive: false});
