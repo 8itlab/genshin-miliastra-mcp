@@ -126,6 +126,29 @@ export function playtestState(runId,workspace){
   const runDir=path.join(runRoot(workspace),runId),status=readStatus(runDir);
   return status?status.state:fs.existsSync(runDir)?'unknown':'missing';
 }
+const settingsFilename='playtest-settings.png';
+const isSettingsShot=s=>s.label==='playtest-settings'||(typeof s.file==='string'&&path.basename(s.file).toLowerCase()===settingsFilename);
+function verifiedSettingsAsset(workspace,runDir,settings,shots,readImage){
+  if(settings?.status!=='captured'||settings.file!==settingsFilename||shots.length!==1)return;
+  const [shot]=shots,file=path.resolve(runDir,settingsFilename);
+  if(shot.burst||shot.playSeconds!==undefined||shot.label!=='playtest-settings'||typeof shot.file!=='string'||
+    path.resolve(shot.file)!==file||shot.wallTime!==settings.wallTime)return;
+  try{
+    const realDir=path.join(fs.realpathSync.native(workspace),'playtests',path.basename(runDir));
+    if(!fs.lstatSync(runRoot(workspace)).isDirectory()||!fs.lstatSync(runDir).isDirectory()||
+      fs.realpathSync.native(runDir)!==realDir)return;
+    const before=fs.lstatSync(file,{bigint:true});
+    if(!before.isFile()||before.nlink!==1n||fs.realpathSync.native(file)!==path.join(realDir,settingsFilename))return;
+    if(!readImage)return {shot};
+    const fd=fs.openSync(file,'r');
+    try{
+      const opened=fs.fstatSync(fd,{bigint:true});
+      if(opened.isFile()&&opened.nlink===1n&&opened.dev===before.dev&&opened.ino===before.ino){
+        return {shot,data:fs.readFileSync(fd).toString('base64')};
+      }
+    }finally{fs.closeSync(fd);}
+  }catch{return;}
+}
 export function playtestStatus({runId,prefix='',graphId,maxPrints=200,includeScreenshots=true,screenshotsFrom,screenshotsTo},workspace){
   const runDir=path.join(runRoot(workspace),runId),status=readStatus(runDir);
   if(!status){
@@ -133,11 +156,21 @@ export function playtestStatus({runId,prefix='',graphId,maxPrints=200,includeScr
     if(!fs.existsSync(runDir))fail('PLAYTEST_NOT_FOUND',runId);
     const output=fs.existsSync(log)?fs.readFileSync(log,'utf8').slice(-1500):'';
     return json({runId,state:output?'failed':'starting',error:output||undefined,
+      ...(reqOf(runDir)?.capturePlaytestSettings===true?{
+        playtestSettingsEvidence:{status:'unavailable',reason:'start-not-reached'},
+      }:{}),
       hint:output?'The runner could not start. It needs Python >=3.10 with Pillow and rapidocr-onnxruntime (pip install -r requirements-capture.txt); set MILIASTRA_PLAYTEST_PYTHON to that interpreter.':undefined});
   }
+  const settings=status.result?.playtestSettingsEvidence;
+  const settingsAsset=verifiedSettingsAsset(workspace,runDir,settings,status.screenshots.filter(isSettingsShot),
+    includeScreenshots&&status.state!=='running');
+  const settingsShot=settingsAsset?.shot,otherShots=status.screenshots.filter(s=>!isSettingsShot(s));
   const summary={runId,runDir,state:status.state,elapsedSeconds:Math.round(status.updatedAt-status.startedAt),steps:status.steps,error:status.error||undefined,
+    ...(settings?{playtestSettingsEvidence:settings.status==='captured'&&!settingsShot
+      ?{status:'unavailable',reason:'capture-file-unverified'}:settings}:{}),
     // Frames of bursts are counted, not listed: there are hundreds. playtest_frames puts a stretch of them side by side.
-    screenshots:status.screenshots.filter(s=>!s.burst).map(s=>({file:s.file,label:s.label,playSeconds:s.playSeconds,...(s.canvas?{canvas:s.canvas}:{})})),
+    screenshots:status.screenshots.filter(s=>!s.burst&&(s===settingsShot||!isSettingsShot(s)))
+      .map(s=>({file:s.file,label:s.label,playSeconds:s.playSeconds,...(s.canvas?{canvas:s.canvas}:{})})),
     canvases:status.result?.canvases,
     burstFrames:burstSummary(status),officialSave:status.result?.officialSave,
     // Pieces the editor refused during an asset import; it reports success even when it drops some.
@@ -206,12 +239,14 @@ export function playtestStatus({runId,prefix='',graphId,maxPrints=200,includeScr
   summary.verification='Read the prints and LOOK at the screenshots. A finished run only means the level was played for the requested time; it does not mean the gameplay is correct.';
   // Eight images at most: spread evenly over the run (or over the span asked for), the first and the last among them.
   // It used to be the last eight, and a reader who looked only at those missed the first half of the run.
-  const shown=spread(status.screenshots.filter(s=>!s.burst&&(s.playSeconds!==undefined||s.canvas||status.state==='failed'))
-    .filter(s=>s.playSeconds===undefined||((screenshotsFrom===undefined||s.playSeconds>=screenshotsFrom)&&(screenshotsTo===undefined||s.playSeconds<=screenshotsTo))),8);
+  const runShots=otherShots.filter(s=>!s.burst&&(s.playSeconds!==undefined||s.canvas||status.state==='failed'))
+    .filter(s=>s.playSeconds===undefined||((screenshotsFrom===undefined||s.playSeconds>=screenshotsFrom)&&(screenshotsTo===undefined||s.playSeconds<=screenshotsTo)));
+  const shown=settingsShot?[settingsShot,...spread(runShots,7)]:spread(runShots,8);
   summary.imagesShown=shown.map(s=>s.playSeconds??s.label);
   const content=[{type:'text',text:JSON.stringify(summary)}];
   if(includeScreenshots)for(const shot of shown){
-    if(fs.existsSync(shot.file))content.push({type:'text',text:`${shot.label}${shot.playSeconds!==undefined?` at ${shot.playSeconds}s`:''}`},{type:'image',mimeType:'image/jpeg',data:fs.readFileSync(shot.file).toString('base64')});
+    if(shot===settingsShot)content.push({type:'text',text:shot.label},{type:'image',mimeType:'image/png',data:settingsAsset.data});
+    else if(fs.existsSync(shot.file))content.push({type:'text',text:`${shot.label}${shot.playSeconds!==undefined?` at ${shot.playSeconds}s`:''}`},{type:'image',mimeType:'image/jpeg',data:fs.readFileSync(shot.file).toString('base64')});
   }
   return {content,structuredContent:summary};
 }

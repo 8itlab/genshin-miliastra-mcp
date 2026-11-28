@@ -40,6 +40,12 @@ user.ShowWindow.argtypes = [W.HWND, C.c_int]
 user.IsIconic.argtypes = [W.HWND]
 user.GetWindowRect.argtypes = [W.HWND, C.POINTER(W.RECT)]
 user.GetWindowThreadProcessId.argtypes = [W.HWND, C.POINTER(W.DWORD)]
+user.WindowFromPoint.argtypes = [W.POINT]
+user.WindowFromPoint.restype = W.HWND
+user.GetAncestor.argtypes = [W.HWND, W.UINT]
+user.GetAncestor.restype = W.HWND
+user.GetCursorPos.argtypes = [C.POINTER(W.POINT)]
+user.GetCursorPos.restype = W.BOOL
 kernel.OpenProcess.restype = W.HANDLE
 kernel.CloseHandle.argtypes = [W.HANDLE]
 kernel.QueryFullProcessImageNameW.argtypes = [W.HANDLE, W.DWORD, W.LPWSTR, C.POINTER(W.DWORD)]
@@ -127,6 +133,8 @@ class Run:
         self.steps, self.shots, self.started = [], [], time.time()
         self.state = 'running'
         self.result = {}
+        if request.get('capturePlaytestSettings') is True:
+            self.result['playtestSettingsEvidence'] = {'status': 'unavailable', 'reason': 'start-not-reached'}
         self._ocr = None
         self.save()
 
@@ -258,11 +266,13 @@ class Run:
         event.u.ki = self._Key(vk, scan, flags, 0, 0)
         return event
 
-    def click(self, x, y):
+    def click(self, x, y, before_down=None):
         vx, vy, vw, vh = (user.GetSystemMetrics(i) for i in (76, 77, 78, 79))
         nx, ny = round((x - vx) * 65535 / (vw - 1)), round((y - vy) * 65535 / (vh - 1))
         self._send(self._mouse(0x8000 | 0x4000 | 1, nx, ny))
         time.sleep(0.08)  # frame-polled game buttons need a moment to register hover
+        if before_down:
+            before_down()
         self._send(self._mouse(2))
         time.sleep(0.06)
         self._send(self._mouse(4))
@@ -387,13 +397,14 @@ class Run:
         # The game renders large text; halving keeps it legible and makes OCR several times faster.
         return self.read_rect((left, top, right, bottom), scale or (0.5 if kind == 'game' and right - left > 1700 else 1))
 
-    def read_rect(self, rect, factor=1):
+    def read_rect(self, rect, factor=1, image=None):
         import numpy as np
         if self._ocr is None:
             from rapidocr_onnxruntime import RapidOCR
             self._ocr = RapidOCR()
         left, top = rect[0], rect[1]
-        image = self.grab(tuple(round(v) for v in rect)).convert('RGB')
+        if image is None:
+            image = self.grab(tuple(round(v) for v in rect)).convert('RGB')
         if factor != 1:
             image = image.resize((round(image.width * factor), round(image.height * factor)))
         found, _ = self._ocr(np.asarray(image)[:, :, ::-1])
@@ -1174,6 +1185,77 @@ class Run:
             self.shot('log', 'not-selected')
             raise Failed(f'没能勾选日志节点图 {name}（已截图）。')
 
+    def capture_playtest_settings(self):
+        """Save the same foreground game frame used to confirm the Start Game click."""
+        def unavailable(reason):
+            self.result['playtestSettingsEvidence'] = {'status': 'unavailable', 'reason': reason}
+            self.step('playtest-settings-unavailable', reason=reason)
+
+        window = self.window('game', required=False)
+
+        def foreground_matches(current):
+            return (window and current and not current['minimized'] and
+                    all(current[key] == window[key] for key in ('hwnd', 'pid', 'rect')) and
+                    user.GetForegroundWindow() == window['hwnd'])
+
+        if not foreground_matches(window):
+            unavailable('game-not-foreground')
+            raise Failed('原神窗口不在前台，未点击开始游戏。')
+
+        wall_time = time.time()
+        try:
+            image = self.grab(window['rect']).convert('RGB')
+            items = self.read_rect(window['rect'], image=image)
+        except (OSError, ValueError, RuntimeError) as error:
+            unavailable('capture-read-failed')
+            raise Failed('无法读回试玩设置画面，未点击开始游戏。') from error
+        hits = [item for item in items if item['text'] == '开始游戏']
+        if len(hits) != 1:
+            unavailable('start-not-confirmed')
+            raise Failed('试玩设置画面未确认“开始游戏”，未发送点击。')
+        if not foreground_matches(self.window('game', required=False)):
+            unavailable('game-window-changed')
+            raise Failed('取证期间原神窗口变化，未点击开始游戏。')
+
+        hit = hits[0]
+        x, y = round(hit['x']), round(hit['y'])
+        left, top, right, bottom = window['rect']
+
+        def belongs_to_game(point):
+            return (left <= point.x < right and top <= point.y < bottom and
+                    user.GetAncestor(user.WindowFromPoint(point), 2) == window['hwnd'])
+
+        if not belongs_to_game(W.POINT(x, y)):
+            unavailable('start-point-unverified')
+            raise Failed('试玩设置上的开始游戏按钮被遮挡或不属于当前原神窗口，未发送点击。')
+
+        file = self.dir / 'playtest-settings.png'
+        try:
+            if self.dir.resolve(strict=True) != self.dir.absolute():
+                raise OSError('Playtest directory is redirected')
+            with file.open('xb') as stream:
+                image.save(stream, format='PNG')
+        except OSError:
+            unavailable('capture-write-failed')
+        else:
+            self.shots.append({'file': str(file), 'label': 'playtest-settings', 'wallTime': wall_time})
+            self.result['playtestSettingsEvidence'] = {
+                'status': 'captured', 'file': file.name, 'wallTime': wall_time, 'width': image.width, 'height': image.height,
+            }
+            self.step('playtest-settings-captured')
+        if not foreground_matches(self.window('game', required=False)):
+            raise Failed('原神窗口在开始试玩前变化，未点击开始游戏。')
+
+        def verify_start_click():
+            if not foreground_matches(self.window('game', required=False)):
+                raise Failed('开始游戏按钮点击前原神窗口变化，未按下鼠标。')
+            point = W.POINT()
+            if (not user.GetCursorPos(C.byref(point)) or abs(point.x - x) > 1 or abs(point.y - y) > 1 or
+                    not belongs_to_game(point)):
+                raise Failed('开始游戏按钮点击位置被遮挡或不属于当前原神窗口，未按下鼠标。')
+
+        return hit, verify_start_click
+
     def play(self):
         duration = float(self.req.get('durationSeconds', 60))
         events = [(float(s), 'shot', None) for s in self.req.get('screenshotsAt', [])]
@@ -1240,7 +1322,11 @@ class Run:
                 self.click(close[0]['x'], close[0]['y'])
                 self.step('validation-dialog-closed')
             raise Failed('试玩校验失败：' + '；'.join(lines[:8]))
-        self.click(hit['x'], hit['y'])
+        if self.req.get('capturePlaytestSettings') is True:
+            hit, before_down = self.capture_playtest_settings()
+            self.click(hit['x'], hit['y'], before_down=before_down)
+        else:
+            self.click(hit['x'], hit['y'])
         self.step('playtest-requested')
         # The level is ready when the loading art is gone and the default HP bar is readable.
         end = time.time() + 90
