@@ -46,7 +46,22 @@ JS
 
 `observed` 是完整可核对的数值，`knownLowerBound` 是可确认的下界。只有完整可读的空容器才返回总数 `0`。模板数量结合可读身份和 `4400` 注册，原生结构体的成员数量结合两份镜像及其成员计数。普通结构体计入总数，其成员的兼容布局尚待更多国服 7.2 样本确认。已识别的唯一首槽绑定可以报告其外层长度，未知多槽配置的总条目数保持 `unknown`。该版本之外的计数证据保持 `unknown`。
 
-`exceeds-limit` 表示至少有一条已证实的超限，其他项可同时为 `unknown`。`within-limit` 只在对应范围完整可读时返回。该字段独立于声明匹配的 `validateSaveConfig.status` 和数据量的 `capacity`。`capacity.observedUsage` 和 `capacity.unit` 均为 `null`。两个官方单槽对照分别读回外层长度 `1` 和 `2`；边界与超限来自隔离夹具。缺少图资源库 `f10` 时，检查工具保留可独立读取的限额，声明校验和写入拒绝该文件并返回 `INVALID_GIL`。写入沿用下节的单槽限制。
+`exceeds-limit` 表示至少有一条已证实的超限，其他项可同时为 `unknown`。`within-limit` 只在对应范围完整可读时返回。该字段独立于声明匹配的 `validateSaveConfig.status` 和数据量的 `capacity`。两个官方单槽对照分别读回外层长度 `1` 和 `2`，边界与超限来自隔离夹具。缺少图资源库 `f10` 时，检查工具保留可独立读取的限额，声明校验和写入拒绝该文件并返回 `INVALID_GIL`。写入沿用下节的单槽限制。
+
+### 已归档的面板容量读数
+
+`scene_inspect_save_config` 和 `scene_validate_save_config` 对国服 `CNRELWin7.2.0`、容器 schema `1` 的 GIL 进行精确匹配，输入须有一个可识别的已注册模板和完整的结构体注册。比较范围包含完整 `f31`、除图记录列表 `f1` 外的 `f10` 原始字段，以及 `f6` 类别 `31` 和 `33` 的原生库注册页签。命中固定配置时，`capacity.status` 为 `measured-profile`，`observedUsage` 是对应的官方编辑器历史读数。`documentedLimit` 为 `10000`，`unit` 为 `null`。[官方编辑项范围](https://act.mihoyo.com/ys/ugc/tutorial/detail/mh74ae9fsg8i) · [局内存档指南](https://act.mihoyo.com/ys/ugc/tutorial/detail/mhzcw29qjjma)
+
+| 归档配置 | 官方面板 | 官方 GIL SHA-256 |
+| --- | --- | --- |
+| 启用，单个未绑定占位槽 | `0/10000` | `c8617e61acb6b10412e8380c3fa48a5d6a5adc0c36f37bf106f3b5193af53775` |
+| 关闭，同一未绑定占位槽 | `0/10000` | `0710fd0eed3f2e330c5093d3185a9192237be91e460f0056d940877515e64c2a` |
+| 关闭，已创建结构但占位槽仍未绑定 | `0/10000` | `52670e81ea70ee62bf2e13d9d4b5639f38a793c2e522ec8674f0ae441998a5a6` |
+| 关闭，单槽已绑定一个整数成员的结构，外长度 1 | `42/10000` | `ba68cedca8594d7cf82c79a6464d043ab457d1e2f4479d5af603fbd65decb042` |
+| 启用，单槽绑定一个整数成员的结构，外长度 1 | `42/10000` | `79bcaed3d5f122d39d85affe63fe970424b1a8361716d6df9adc64cc006d479e` |
+| 启用，同一结构和槽，外长度 2 | `84/10000` | `f22380868803fd4b0fa1bea54ec73f0956dff8210aba9adf01dfc301ebefb6fa` |
+
+`capacity.evidence` 中的 `kind` 为 `official-panel-observation`。`sourceSha256` 标识归档见证，`profileSha256` 标识匹配的配置字节。`inputPanel: "observed"` 表示输入 GIL 与归档读数的见证逐字节相同。另一份 GIL 匹配同一配置时返回 `inputPanel: "unknown"`，该文件的官方容量仍待实测。`scene_apply_save_config` 回执根据实际写出的 GIL 副本重新匹配 `capacity`。配置组合未命中时，`capacity.status` 为 `unknown`，`observedUsage` 为 `null`。完全没有模板、外长度 3、多槽、其他结构和版本均不属于归档配置。
 
 ## 局内存档升级对比
 
@@ -145,7 +160,7 @@ JS
 
 ## 容量与升级门禁
 
-`10000` 是官方面板的「数据量」上限。样例中的每种标量、列表、字符串默认值和长度权重仍待真实编辑器对照。不要将 `10000` 视为字节数。配置总量超过上限会阻止试玩或发布，官方文档说明运行中的超长列表在存档时只保留前缀。实测需记录编辑器输入拒绝、同实例读回和跨实例恢复各自发生的截断。参考 [局内存档](https://act.mihoyo.com/ys/ugc/tutorial/detail/mhzcw29qjjma)。
+`10000` 是官方面板的「数据量」上限。标量、列表、字符串及长度的权重仍待实测，归档读数仅供匹配已观察配置。离线写入继续依据模板、注册和静态读回校验。编辑器导入、校验、运行和跨实例恢复仍需独立取证。官方文档说明配置总量超过上限会阻止试玩或发布，运行中的超长列表在存档时只保留前缀。参考 [局内存档](https://act.mihoyo.com/ys/ugc/tutorial/detail/mhzcw29qjjma)。
 
 升级优先保留已发布模板、结构和成员身份，按官方允许的方式追加条目或成员。配置验证顶多证明当前文件，既有玩家运行数据的恢复需要独立实测。TASK-53 的正式 Schema 等待同一实验关卡身份的官方导入、容量测量、新玩家首次进场、正常退出后新实例、内外层截断、旧档增量加载、断网与强杀收据。实验代码和异常用例复用上面固定的 STH 探针。
 

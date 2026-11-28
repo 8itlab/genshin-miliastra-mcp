@@ -579,13 +579,13 @@ register('scene_add_signal','Define a signal (信号) in a copy of a save: a lev
 register('scene_list_signals','List the names of the signals (信号) defined in a save, and what each carries (parameters: name and type, in order). Read-only.',{
   mapPath:z.string().optional()
 },a=>listSignals(a),true);
-register('scene_inspect_save_config','Read observed structures, local-save template identities, library registrations and observed CN 7.2 switches from a GIL. Slots, capacity and persistence may be unknown.',
+register('scene_inspect_save_config','Read observed structures, local-save template identities, library registrations and observed CN 7.2 switches from a GIL. Capacity is a historical official panel observation for an exactly matched profile, or unknown. Current editor state and persistence require independent verification.',
   inspectSaveConfigSchema.shape,a=>service.inspectSaveConfig(a),true);
-register('scene_validate_save_config','Compare expected structure or local-save configuration with observed GIL evidence. Each check reports verified, mismatch or unknown. Read-only.',
+register('scene_validate_save_config','Compare expected structure or local-save configuration with observed GIL evidence. Each check reports verified, mismatch or unknown. Historical capacity evidence is reported separately from declaration checks. Read-only.',
   validateSaveConfigSchema.shape,a=>service.validateSaveConfig(a),true);
 register('scene_compare_native_save_upgrade','Compare native save configurations from two SHA-256-pinned GIL revisions of the same level. Reports unchanged configuration, documented additive changes, documented risk, or unknown. Read-only. Platform import, capacity and runtime persistence require separate verification.',
   compareNativeSaveUpgradeSchema.shape,a=>service.compareNativeSaveUpgrade(a),true);
-register('scene_apply_save_config','Update the one already-registered CNRELWin7.2.0 template with a recognized slot. Set enabled, bind an unassigned entry to an existing registered one-integer structure, or change the bound length between 1 and 2. Publishes a workspace copy after static readback.',
+register('scene_apply_save_config','Update the one already-registered CNRELWin7.2.0 template with a recognized slot. Set enabled, bind an unassigned entry to an existing registered one-integer structure, or change the bound length between 1 and 2. Publishes a workspace copy after static readback. A matched capacity profile describes an archived measurement; verify the copied file in the editor for its panel state.',
   applySaveConfigSchema.shape,a=>service.applySaveConfig(a));
 register('scene_copy_native_save_registration','Copy an observed CNRELWin7.2.0 enabled single-slot native save registration from a pinned GIL donor into a compatible test GIL with no native save registration. Requires exact input hashes, declared identities and an isolated test-copy confirmation. Verifies the copied registration statically.',
   copyNativeSaveRegistrationSchema.shape,a=>service.copyNativeSaveRegistration(a));

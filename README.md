@@ -174,6 +174,7 @@ AI 做出来的东西写在存档的副本里；试玩时工具把副本导入�
 | `search_knowledge` / `read_knowledge` | 离线搜索官方综合指南、教程、常见问题、48 份官方教学存档的拆解和教学视频文字稿（`knowledge/`）；总结见 [千星奇域是怎么搭游戏的](docs/HOW_MILIASTRA_BUILDS_GAMES.zh-CN.md) |
 | `scene_get_terrain` / `scene_set_terrain` | 地形：读每格的高度和材质；抬高挖低、换材质（草地岩壁、砌石墙、沙、雪、地砖）、放水、踩路、切台阶，做崖、台地、水池和小溪 |
 | `scene_get_level_settings` | 读关卡设置：仇恨类型、仇恨转移倍率、关卡时钟的起始时刻和流速（改用 `scene_set_level_settings`，见下面“搭场景”） |
+| `scene_inspect_save_config` / `scene_validate_save_config` | 只读检查局内存档注册和结构限制，配置精确匹配归档时附官方面板历史读数。[容量证据](knowledge/native-save-config.zh-CN.md#已归档的面板容量读数) |
 | `scene_compare_native_save_upgrade` | 只读对比同一关卡两份固定 SHA-256 的 GIL，逐项报告局内存档配置变化及官方指南明确的风险或受支持增量。[局内存档升级对比](knowledge/native-save-config.zh-CN.md#局内存档升级对比) |
 | `scene_copy_native_save_registration` | 从真实见证复制已启用的单槽、单整数原生存档注册到兼容的国服 7.2 实验副本，静态读回模板、结构及节点注册 |
 | `scene_build_native_save_graph` | 用 Genshin-TS 构建原生玩家存档图。可显式固定另一关卡的官方见证，核对匹配注册后写入目标玩家空图槽。[调用与读回](knowledge/native-save-config.zh-CN.md#从-typescript-构建原生玩家存档图) |

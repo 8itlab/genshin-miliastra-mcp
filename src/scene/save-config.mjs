@@ -4,6 +4,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {z} from 'zod';
 import {fail,sha} from '../adapter.mjs';
 import {container,field,fields,one,replace,wrap} from './wire.mjs';
+import {measuredSaveCapacity} from './save-capacity.mjs';
 import {publishVerifiedSaveCopy} from './save-copy.mjs';
 
 const types=new Map([
@@ -13,7 +14,6 @@ const types=new Map([
 ]);
 const defaultFields=new Map([[2,12],[3,13],[4,14],[5,15],[6,16],[8,18]]);
 const utf8=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
-const capacity={status:'unknown',documentedLimit:10000,observedUsage:null,unit:null};
 const cn72EditorVersion='CNRELWin7.2.0';
 const limitsGuides=[
   'https://act.mihoyo.com/ys/ugc/tutorial/detail/mh74ae9fsg8i',
@@ -411,11 +411,15 @@ export function inspectSaveConfigBytes(mapPath,bytes){
   const templateEvidence=inspectSaveLibrary(root,editorVersion,structuresById,limitStructures,issues);
   const {templates,templateStatus,templateRecordCount,enabledTemplateId,saveLibrary}=templateEvidence;
   const configurationLimits=configurationLimitsOf(editorVersion,structureRows,structureComplete,templateEvidence);
-  const mapId=optional(root,1,0)?.toString()??null,mapName=optional(root,2,2);
+  const levelId=optional(root,1,0),mapId=levelId?.toString()??null,mapName=optional(root,2,2);
+  const gilSchema=bytes.readUInt32BE(4),fileSha256=sha(bytes);
+  const recognized=levelId>0n&&levelId<=0xffffffffn&&issues.length===0&&structureComplete&&templateStatus==='observed'&&
+    templates.length===1&&templates[0].libraryRegistered===true&&Array.isArray(templates[0].entries);
+  const capacity=measuredSaveCapacity(root,{recognized,editorVersion,gilSchema,fileSha256});
   return {mapPath,mapId,mapName:mapName?text(mapName):null,editorVersion,structures,structureStatus,templates,
     templateStatus,enabledTemplateId,
-    configurationLimits,capacity:{...capacity},issues,evidence:{kind:'offline-gil',decoderVersion:4,gilSchema:bytes.readUInt32BE(4),
-      fileSha256:sha(bytes),templateRecordCount,saveLibrary,officialImport:'unknown',persistence:'unknown'}};
+    configurationLimits,capacity,issues,evidence:{kind:'offline-gil',decoderVersion:4,gilSchema,
+      fileSha256,templateRecordCount,saveLibrary,officialImport:'unknown',persistence:'unknown'}};
 }
 
 export function inspectSaveConfig(args){
