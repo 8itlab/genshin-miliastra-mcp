@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import {randomUUID,createHash} from 'node:crypto';
 import { listEditorWindows, captureEditorWindow, focusEditorWindow, editorInput } from './capture.mjs';
-import { startPlaytest, playtestStatus, playtestState, playtestFrames, luaOf } from './playtest.mjs';
+import { assertInputDeadline, inputDeadlineUtcSchema, startPlaytest, playtestStatus, playtestState, playtestFrames, luaOf } from './playtest.mjs';
 import { addPlaytestProbe, TELEPORT_GAP, TELEPORT_MOST } from './playtest-probe.mjs';
 import { publishKit } from './publish.mjs';
 import { fail } from './adapter.mjs';
@@ -122,6 +122,7 @@ register('playtest_start','Run one full playtest through the official UI without
   mapPath:z.string().optional(),graphName:z.string().min(1).max(120).optional(),graphNames:z.array(z.string().min(1).max(120)).min(1).max(10).optional(),
   allowReopenLatest:z.boolean().optional().describe('For an already open save, pass false to stop if log recovery would reopen the last-used save. Omit mapPath and verify the active save before starting.'),
   capturePlaytestSettings:z.boolean().optional().describe('Keep a native-resolution image of the foreground game at the Start Game button, for reviewing the playtest data and settlement settings. The ordinary private playtest flow still applies.'),
+  inputDeadlineUtc:inputDeadlineUtcSchema.optional().describe('UTC ISO datetime ending in Z for an already authorized desktop window. At this deadline the runner stops new focus and input, attempts to release only controls it held, and does not send exit commands.'),
   durationSeconds:z.number().min(5).max(900).default(60),
   // playtest_status shows eight of them as images (spread over the run, or over a span) and lists every file, so a long series is fine.
   screenshotsAt:z.array(z.number().min(0).max(900)).max(120).default([]),
@@ -163,6 +164,7 @@ register('playtest_start','Run one full playtest through the official UI without
     .refine(s=>(s.prefab===undefined)!==(s.entity===undefined),{message:'give prefab or entity'})).max(8).optional(),
   recordVideo:z.object({from:z.number().min(0).max(900),to:z.number().min(0).max(900)}).strict().refine(v=>v.to>v.from&&v.to-v.from<=120,{message:'to must be after from, at most 120 seconds later'}).optional()
 },async given=>{
+  assertInputDeadline(given.inputDeadlineUtc);
   if(given.allowReopenLatest===false&&given.mapPath!==undefined)
     fail('INVALID_ARGUMENT','When allowReopenLatest is false, omit mapPath and verify the save already open in the editor.');
   // startValues: custom variables that begin this one run with other values, written into a copy of the candidate.

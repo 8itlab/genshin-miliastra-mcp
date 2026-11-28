@@ -191,6 +191,8 @@ AI 做出来的东西写在存档的副本里；试玩时工具把副本导入�
 
 写完代码、构建出候选存档后，用 `playtest_start` 让它自己玩一遍，再用 `playtest_status` 取结果。中间不需要 AI 一步步点界面。
 
+桌面操作已有明确授权且限时的，可给 `playtest_start` 传 `inputDeadlineUtc`（末尾带 `Z` 的 UTC 时间，例如 `2027-01-01T04:30:00Z`）。请求到期时若尚未启动，工具会拒绝启动。桌面操作阶段到期时，runner 停止切换窗口和发送新输入，只尝试释放本次已按下的键或鼠标按钮，画面可能停在当时的界面。`playtest_status` 返回 `PLAYTEST_INPUT_DEADLINE_EXPIRED` 和尚未确认释放的输入数 `unreleasedInputs`。
+
 ```json
 {
   "mapPath": "D:\\\\work\\\\candidate.gil",

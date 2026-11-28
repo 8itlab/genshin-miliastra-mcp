@@ -10,6 +10,17 @@ import {readProbe} from './playtest-probe.mjs';
 import {createHash} from 'node:crypto';
 import {container,fields,field,replace} from './scene/wire.mjs';
 import {checkClientScripts} from './scene-save.mjs';
+import {z} from 'zod';
+
+export const inputDeadlineUtcSchema=z.string().datetime();
+export function assertInputDeadline(inputDeadlineUtc){
+  if(inputDeadlineUtc===undefined)return undefined;
+  const deadline=inputDeadlineUtcSchema.safeParse(inputDeadlineUtc);
+  const at=deadline.success?Date.parse(deadline.data):NaN;
+  if(!Number.isFinite(at))fail('INVALID_ARGUMENT','inputDeadlineUtc must be an ISO datetime ending in Z.');
+  if(at<=Date.now())fail('PLAYTEST_INPUT_DEADLINE_EXPIRED','The desktop input deadline has passed. The playtest was not started.',{inputDeadlineUtc});
+  return at;
+}
 
 // One desktop, one playtest. The runner drives the official UI, so a second
 // run would fight the first one for the mouse and keyboard.
@@ -56,6 +67,7 @@ export function luaOf(mapPath){
   }catch{return null;}
 }
 export function startPlaytest(args,workspace){
+  assertInputDeadline(args.inputDeadlineUtc);
   if(process.platform!=='win32')fail('UNSUPPORTED_PLATFORM','Playtest automation requires Windows with the game and sandbox open.');
   if(args.mapPath&&(path.extname(args.mapPath).toLowerCase()!=='.gil'||!fs.existsSync(args.mapPath)))fail('INVALID_MAP_PATH','mapPath must be an existing .gil candidate.');
   // A level with Lua client scripts (game 7.1): their prints come into the log through a row of their own, ticked
@@ -89,18 +101,22 @@ export function launchRunner(args,workspace,seconds,next){
   if(busy)fail('PLAYTEST_BUSY','Another run is using the desktop. Poll it with playtest_status first.',{runId:busy});
   const other=otherDesktopRun(workspace);
   if(other)fail('DESKTOP_BUSY','A run of another workspace is using the game window (started '+other.startedSecondsAgo+' s ago, expected to take about '+other.expectedSeconds+' s). Try again when it has ended; nothing was started.',other);
+  const deadline=assertInputDeadline(args.inputDeadlineUtc);
+  const inputDeadlineUtc=deadline===undefined?undefined:new Date(deadline).toISOString();
+  const deadlineArg=inputDeadlineUtc===undefined?{}:{inputDeadlineUtc};
   const runId=randomUUID(),runDir=path.join(runRoot(workspace),runId);
   fs.mkdirSync(runDir,{recursive:true});
   const request=path.join(runDir,'request.json');
-  fs.writeFileSync(request,JSON.stringify({...args,runDir},null,2));
-  try{fs.writeFileSync(deskNote(),JSON.stringify({runDir,workspace:path.resolve(workspace),startedAt:Date.now(),expectedSeconds:seconds}));}catch{}
+  fs.writeFileSync(request,JSON.stringify({...args,...deadlineArg,runDir},null,2));
   const python=process.env.MILIASTRA_PLAYTEST_PYTHON||process.env.MILIASTRA_PYTHON||'python';
   const log=fs.openSync(path.join(runDir,'runner.log'),'a');
   try{
+    assertInputDeadline(inputDeadlineUtc);
+    try{fs.writeFileSync(deskNote(),JSON.stringify({runDir,workspace:path.resolve(workspace),startedAt:Date.now(),expectedSeconds:seconds}));}catch{}
     const child=spawn(python,[path.join(ROOT,'src','playtest_runner.py'),request],{detached:true,windowsHide:true,shell:false,stdio:['ignore',log,log],env:{...process.env,PYTHONIOENCODING:'utf-8'}});
     child.on('error',()=>{});child.unref();
   }finally{fs.closeSync(log);}
-  return {runId,runDir,state:'running',expectedSeconds:seconds,next};
+  return {runId,runDir,state:'running',expectedSeconds:seconds,next,...deadlineArg};
 }
 // Which level-clock second belongs to which play second: the presses of the probe's key that were heard (their level
 // seconds, in the order heard) against the play seconds at which the runner pressed. A press that was lost leaves a
@@ -166,6 +182,10 @@ export function playtestStatus({runId,prefix='',graphId,maxPrints=200,includeScr
     includeScreenshots&&status.state!=='running');
   const settingsShot=settingsAsset?.shot,otherShots=status.screenshots.filter(s=>!isSettingsShot(s));
   const summary={runId,runDir,state:status.state,elapsedSeconds:Math.round(status.updatedAt-status.startedAt),steps:status.steps,error:status.error||undefined,
+    ...(status.result?.errorCode==='PLAYTEST_INPUT_DEADLINE_EXPIRED'?{
+      errorCode:status.result.errorCode,inputDeadlineUtc:status.result.inputDeadlineUtc,
+    }:{}),
+    ...(status.result?.unreleasedInputs!==undefined?{unreleasedInputs:status.result.unreleasedInputs}:{}),
     ...(settings?{playtestSettingsEvidence:settings.status==='captured'&&!settingsShot
       ?{status:'unavailable',reason:'capture-file-unverified'}:settings}:{}),
     // Frames of bursts are counted, not listed: there are hundreds. playtest_frames puts a stretch of them side by side.
