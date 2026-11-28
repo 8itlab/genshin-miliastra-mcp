@@ -21,8 +21,8 @@ function temporaryDirectory(t) {
   return directory;
 }
 
-function modifyAchievementDomain(t, transform) {
-  const base = fs.readFileSync(editorSample);
+function modifyAchievementDomain(t, transform, source = editorSample) {
+  const base = fs.readFileSync(source);
   const payload = container(base);
   const peripheral = one(payload, 25);
   const updated = replace(peripheral, 3, 2, transform(one(peripheral, 3)));
@@ -37,14 +37,14 @@ test('reads the sample-backed ordinary achievement from the official signal GIL'
   assert.equal(result.levelIdentity, null);
   assert.equal(result.editorVersion, 'CNRELWin6.1.0');
   assert.deepEqual(result.configuration, {
-    enabled: true,
+    enabled: null,
     allowRoomSettlement: null,
     ordinary: [{serial: 2, name: '默认成就', rarity: 'gold', rarityCode: 1, threshold: 10, description: null}],
     ultimate: {name: '默认极致成就', serial: null, icon: null},
   });
   assert.equal(result.verification.scope, 'offline-gil');
   assert.equal(result.verification.status, 'sample-backed-fields');
-  assert.deepEqual(result.verification.unknownFieldPaths, []);
+  assert.deepEqual(result.verification.unknownFieldPaths, ['f25.f3.f2']);
 });
 
 test('reports an absent domain without inferring disabled settings from an official GIL', () => {
@@ -75,7 +75,45 @@ test('keeps unknown fields and rarity values unresolved', t => {
   assert.equal(result.configuration.ordinary[0].rarity, null);
   assert.equal(result.configuration.ordinary[0].rarityCode, 3);
   assert.equal(result.configuration.allowRoomSettlement, null);
-  assert.deepEqual(result.verification.unknownFieldPaths, ['f25.f3.f99']);
+  assert.deepEqual(result.verification.unknownFieldPaths, ['f25.f3.f2', 'f25.f3.f99']);
+});
+
+test('reads omitted rarity as default gold only on the observed CN 7.2 ordinary layout', t => {
+  const withoutRarity = (domain, extras = []) => {
+    const ordinary = fields(one(domain, 4)).filter(part => part.id !== 3).map(part => part.raw);
+    return replace(domain, 4, 2, Buffer.concat([...ordinary, ...extras]));
+  };
+  const current = modifyAchievementDomain(t, withoutRarity, editorSample72);
+  const withDescription = modifyAchievementDomain(t, domain => withoutRarity(domain, [field(4, 2, Buffer.from('EXP desc'))]), editorSample72);
+  const previous = modifyAchievementDomain(t, withoutRarity);
+  const unknown = modifyAchievementDomain(t, domain => withoutRarity(domain, [field(77, 0, 1)]), editorSample72);
+  const rarity = file => {
+    const {rarity, rarityCode} = inspectAchievements({mapPath: file}).configuration.ordinary[0];
+    return [rarity, rarityCode];
+  };
+  assert.deepEqual(rarity(current), ['gold', null]);
+  assert.deepEqual(rarity(withDescription), ['gold', null]);
+  assert.deepEqual(rarity(previous), [null, null]);
+  assert.deepEqual(rarity(unknown), [null, null]);
+
+  const result = applyAchievements(updateArgs(current), temporaryDirectory(t));
+  assert.deepEqual(rarity(result.mapPath), ['gold', null]);
+});
+
+test('keeps inconclusive CN 7.2 switch fields opaque during inspection and ordinary updates', t => {
+  const file = modifyAchievementDomain(t, domain => Buffer.concat([domain, field(5, 0, 1), field(6, 0, 1)]), editorSample72);
+  const before = inspectAchievements({mapPath: file});
+  assert.equal(before.configuration.enabled, null);
+  assert.equal(before.configuration.allowRoomSettlement, null);
+  assert.equal(before.verification.schemaVersion, 2);
+  assert.deepEqual(before.verification.unknownFieldPaths, ['f25.f3.f2', 'f25.f3.f5', 'f25.f3.f6']);
+
+  const applied = applyAchievements(updateArgs(file), temporaryDirectory(t));
+  const rawSettings = mapPath => fields(one(one(container(fs.readFileSync(mapPath)), 25), 3))
+    .filter(part => [2, 5, 6].includes(part.id)).map(part => part.raw);
+  assert.deepEqual(rawSettings(applied.mapPath), rawSettings(file));
+  assert.equal(applied.configuration.enabled, null);
+  assert.equal(applied.configuration.ordinary[0].threshold, 2);
 });
 
 function updateArgs(mapPath = editorSample, overrides = {}) {
@@ -93,6 +131,45 @@ function updateArgs(mapPath = editorSample, overrides = {}) {
     ...overrides,
   };
 }
+
+test('updates and clears an existing CN 7.2 description while preserving opaque bytes', t => {
+  const workspace = temporaryDirectory(t);
+  const file = modifyAchievementDomain(t, domain => {
+    const entry = Buffer.concat([one(domain, 4), field(77, 2, Buffer.from('opaque'))]);
+    return Buffer.concat([replace(domain, 4, 2, entry), field(5, 0, 1), field(6, 0, 1)]);
+  }, editorSample72);
+  const args = updateArgs(file, {definitions: [{key: 'probe.first', description: 'EXP desc'}]});
+  const original = fs.readFileSync(file);
+  const result = applyAchievements(args, workspace);
+  assert.deepEqual(result.changes, [{key: 'probe.first', serial: 2, fields: ['description']}]);
+  assert.equal(inspectAchievements({mapPath: result.mapPath}).configuration.ordinary[0].description, 'EXP desc');
+  assert.deepEqual(result.verification.unknownFieldPaths, ['f25.f3.f2', 'f25.f3.f5', 'f25.f3.f6', 'f25.f3.f4[0].f77']);
+  const entry = one(one(one(container(fs.readFileSync(result.mapPath)), 25), 3), 4);
+  const originalEntry = one(one(one(container(original), 25), 3), 4);
+  assert.deepEqual(fields(entry).map(part => part.id), [1, 2, 3, 4, 6, 77]);
+  assert.deepEqual(fields(entry).filter(part => part.id !== 4), fields(originalEntry));
+
+  const next = {...args, mapPath: result.mapPath, mapping: result.mapping};
+  assert.deepEqual(applyAchievements(next, workspace).changes, []);
+  const cleared = applyAchievements({...next, definitions: [{key: 'probe.first', description: ''}]}, workspace);
+  assert.equal(cleared.configuration.ordinary[0].description, null);
+  assert.deepEqual(fs.readFileSync(cleared.mapPath), original);
+  assert.deepEqual(fs.readFileSync(file), original);
+});
+
+test('rejects unsupported descriptions and ambiguous CN 7.2 description fields', t => {
+  const workspace = temporaryDirectory(t);
+  const args = (mapPath, description) => updateArgs(mapPath, {definitions: [{key: 'probe.first', description}]});
+  assert.throws(() => applyAchievements(args(editorSample, 'unverified'), workspace), {code: 'ACHIEVEMENT_LAYOUT_UNSUPPORTED'});
+  for (const description of ['😀'.repeat(11), '\uD800', 'has\u0000control']) {
+    assert.throws(() => applyAchievements(args(editorSample72, description), workspace), {code: 'INVALID_ACHIEVEMENT_CONFIG'});
+  }
+  const ambiguous = modifyAchievementDomain(t, domain => replace(domain, 4, 2, Buffer.concat([
+    one(domain, 4), field(4, 2, Buffer.from('first')), field(4, 2, Buffer.from('second')),
+  ])), editorSample72);
+  assert.throws(() => inspectAchievements({mapPath: ambiguous}), {code: 'ACHIEVEMENT_LAYOUT_UNSUPPORTED'});
+  assert.deepEqual(fs.readdirSync(workspace), []);
+});
 
 test('writes a verified copy of a real editor save and keeps the native serial across retries', t => {
   const workspace = temporaryDirectory(t);
@@ -136,7 +213,7 @@ test('updates an existing CN 7.2 achievement and preserves the level and unrelat
   assert.equal(observed.editorVersion, 'CNRELWin7.2.0');
   assert.equal(observed.levelIdentity, '1073742706');
   assert.deepEqual(observed.configuration, {
-    enabled: true,
+    enabled: null,
     allowRoomSettlement: null,
     ordinary: [{serial: 2, name: 'EXP 成就验证', rarity: 'gold', rarityCode: 1, threshold: 5, description: null}],
     ultimate: {name: '默认极致成就', serial: null, icon: null},

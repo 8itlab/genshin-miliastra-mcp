@@ -125,19 +125,19 @@ test('achievement CLI updates a CN 7.2 copy and reads back the bound native seri
   fs.copyFileSync(path.join(root,'tests/fixtures/editor-2026-11-18-terrain-sample.gil'),source);
   const sourceSha256='c33a11a52a8cdc3878cf4ad89edfdfb6b1f2fd4a0ac502fda83308df9f3359b7';
   const mapping={sourceSha256,levelIdentity:'1073742706',configVersion:'cli-1',serials:[{key:'test.achievement',serial:2}]};
-  const definitions=[{key:'test.achievement',name:'成就回读',threshold:8}];
+  const definitions=[{key:'test.achievement',name:'成就回读',threshold:8,description:'EXP desc'}];
   const args={mapPath:source,testCopyConfirmed:true,mapping,definitions};
   const written=call('scene_apply_achievements',args);
   assert.equal(written.status,0,written.stdout||written.stderr);
   const {result}=JSON.parse(written.stdout);
-  assert.deepEqual(result.changes,[{key:'test.achievement',serial:2,fields:['name','threshold']}]);
+  assert.deepEqual(result.changes,[{key:'test.achievement',serial:2,fields:['name','threshold','description']}]);
 
   const readback=call('scene_inspect_achievements',{mapPath:result.mapPath});
   assert.equal(readback.status,0,readback.stdout||readback.stderr);
   const observed=JSON.parse(readback.stdout).result;
   assert.equal(observed.levelIdentity,'1073742706');
   assert.deepEqual(observed.configuration.ordinary[0],{
-    serial:2,name:'成就回读',rarity:'gold',rarityCode:1,threshold:8,description:null
+    serial:2,name:'成就回读',rarity:'gold',rarityCode:1,threshold:8,description:'EXP desc'
   });
 
   const repeated=call('scene_apply_achievements',{...args,mapPath:result.mapPath,mapping:result.mapping});

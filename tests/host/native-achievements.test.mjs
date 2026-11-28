@@ -39,7 +39,8 @@ test('MCP inspects observed achievement configuration and guards input paths', (
   assert.equal(inspected.isError, undefined, JSON.stringify(inspected.structuredContent));
   const {sourceSha256, configuration, verification} = inspected.structuredContent;
   assert.equal(sourceSha256, expectedSha256);
-  assert.equal(configuration.enabled, true);
+  assert.equal(configuration.enabled, null);
+  assert.equal(configuration.allowRoomSettlement, null);
   assert.equal(configuration.ordinary.find(entry => entry.name === '默认成就')?.serial, 2);
   assert.equal(verification.scope, 'offline-gil');
 
@@ -62,7 +63,7 @@ test('MCP updates an existing CN 7.2 achievement in a fresh GIL copy with live w
   const args = {
     mapPath, testCopyConfirmed: true, outputName: 'updated-achievement',
     mapping: {sourceSha256, levelIdentity: '1073742706', configVersion: '1', serials: [{key: 'example', serial: 2}]},
-    definitions: [{key: 'example', name: 'Updated achievement', threshold: 9}],
+    definitions: [{key: 'example', name: 'Updated achievement', threshold: 9, description: 'EXP desc'}],
   };
   const response = await client.callTool({name, arguments: args});
   assert.equal(response.isError, undefined, JSON.stringify(response.structuredContent));
@@ -77,9 +78,11 @@ test('MCP updates an existing CN 7.2 achievement in a fresh GIL copy with live w
   const readback = await client.callTool({name: 'scene_inspect_achievements', arguments: {mapPath: updated.mapPath}});
   assert.equal(readback.structuredContent.levelIdentity, '1073742706');
   assert.equal(readback.structuredContent.editorVersion, 'CNRELWin7.2.0');
+  assert.equal(readback.structuredContent.configuration.enabled, null);
   const observed = readback.structuredContent.configuration.ordinary.find(entry => entry.serial === 2);
   assert.equal(observed.name, 'Updated achievement');
   assert.equal(observed.threshold, 9);
+  assert.equal(observed.description, 'EXP desc');
 
   const duplicate = await client.callTool({name, arguments: args});
   assert.equal(duplicate.structuredContent.outputSha256, updated.outputSha256);

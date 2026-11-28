@@ -9,7 +9,9 @@ import {container, field, fields, one, replace, wrap} from './wire.mjs';
 
 const achievementPath = 'f25.f3';
 const officialGuide = 'https://act.mihoyo.com/ys/ugc/tutorial/detail/mh65jrr2yj3i';
-const observedEditorVersions = ['CNRELWin7.1.0', 'CNRELWin7.2.0'];
+const cn72 = 'CNRELWin7.2.0';
+const observedEditorVersions = ['CNRELWin7.1.0', cn72];
+const descriptionField = 4;
 const utf8 = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true});
 
 function unsupported(fieldPath, message) {
@@ -62,13 +64,9 @@ function readMap(mapPath) {
   fail('INVALID_MAP_PATH', 'mapPath must be a readable .gil file.', {mapPath: file});
 }
 
-function readAchievementConfiguration(parts) {
-  const enabled = asInteger(optionalField(parts, 2, 0, `${achievementPath}.`), `${achievementPath}.f2`);
-  if (enabled !== null && enabled !== 0 && enabled !== 1) {
-    unsupported(`${achievementPath}.f2`, 'Expected an achievement switch encoded as a boolean.');
-  }
+function readAchievementConfiguration(parts, editorVersion) {
   const ultimateName = asText(optionalField(parts, 3, 2, `${achievementPath}.`), `${achievementPath}.f3`);
-  const unknownFieldPaths = new Set(parts.filter(part => ![2, 3, 4].includes(part.id)).map(part => `${achievementPath}.f${part.id}`));
+  const unknownFieldPaths = new Set(parts.filter(part => ![3, 4].includes(part.id)).map(part => `${achievementPath}.f${part.id}`));
   const seenSerials = new Set();
   const ordinary = parts.filter(part => part.id === 4).map((part, index) => {
     const entryPath = `${achievementPath}.f4[${index}]`;
@@ -82,14 +80,22 @@ function readAchievementConfiguration(parts) {
     const name = asText(optionalField(entry, 2, 2, `${entryPath}.`), `${entryPath}.f2`);
     const rarityCode = asInteger(optionalField(entry, 3, 0, `${entryPath}.`), `${entryPath}.f3`);
     const threshold = asInteger(optionalField(entry, 6, 0, `${entryPath}.`), `${entryPath}.f6`);
+    const description = editorVersion === cn72
+      ? asText(optionalField(entry, descriptionField, 2, `${entryPath}.`), `${entryPath}.f${descriptionField}`)
+      : null;
     for (const field of entry) {
-      if (![1, 2, 3, 6].includes(field.id)) unknownFieldPaths.add(`${entryPath}.f${field.id}`);
+      if (![1, 2, 3, 6].includes(field.id) && !(editorVersion === cn72 && field.id === descriptionField)) {
+        unknownFieldPaths.add(`${entryPath}.f${field.id}`);
+      }
     }
-    return {serial, name, rarity: rarityCode === 1 ? 'gold' : null, rarityCode, threshold, description: null};
+    const defaultGold = editorVersion === cn72 && rarityCode === null && name !== null && threshold !== null &&
+      entry.every(field => [1, 2, descriptionField, 6].includes(field.id));
+    return {serial, name, rarity: rarityCode === 1 || defaultGold ? 'gold' : null, rarityCode, threshold, description};
   });
   return {
     configuration: {
-      enabled: enabled === null ? null : enabled === 1,
+      // CN 7.2 keeps f2 identical when the editor switches achievement enablement.
+      enabled: null,
       allowRoomSettlement: null,
       ordinary,
       ultimate: ultimateName === null ? null : {name: ultimateName, serial: null, icon: null},
@@ -113,7 +119,7 @@ function inspectBytes(file, bytes) {
   const editorVersion = version ? asText(optionalField(messageFields(version.data, 'f29'), 1, 2, 'f29.'), 'f29.f1') : null;
   const peripheral = optionalField(root, 25, 2, '');
   const domain = peripheral && optionalField(messageFields(peripheral.data, 'f25'), 3, 2, 'f25.');
-  const decoded = domain ? readAchievementConfiguration(messageFields(domain.data, achievementPath)) : null;
+  const decoded = domain ? readAchievementConfiguration(messageFields(domain.data, achievementPath), editorVersion) : null;
   return {
     mapPath: file,
     sourceSha256: sha(bytes),
@@ -124,7 +130,7 @@ function inspectBytes(file, bytes) {
       scope: 'offline-gil',
       status: decoded ? 'sample-backed-fields' : 'domain-absent',
       protobufPath: achievementPath,
-      schemaVersion: 1,
+      schemaVersion: 2,
       officialGuide,
       unknownFieldPaths: decoded?.unknownFieldPaths ?? [],
     },
@@ -138,11 +144,13 @@ export function inspectAchievements({mapPath}) {
 }
 
 const stableKey = z.string().min(1).max(100).regex(/^\S+$/u);
+const validText = value => value.isWellFormed() && !/[\p{Cc}]/u.test(value);
 const definitionSchema = z.object({
   key: stableKey,
   // Trial bounds. The editor's full supported range still needs its own evidence.
-  name: z.string().min(1).max(20).refine(value => value.trim() && value.isWellFormed() && !/[\p{Cc}]/u.test(value)).optional(),
+  name: z.string().min(1).max(20).refine(value => value.trim() && validText(value)).optional(),
   threshold: z.number().int().min(1).max(10).optional(),
+  description: z.string().max(20).refine(validText).optional(),
 }).strict();
 
 export const achievementApplySchema = z.object({
@@ -158,7 +166,7 @@ export const achievementApplySchema = z.object({
   outputName: z.string().regex(/^[A-Za-z0-9_-]{1,60}$/).optional(),
 }).strict();
 
-function planUpdates(ordinary, bindings, definitions) {
+function planUpdates(ordinary, bindings, definitions, editorVersion) {
   const native = new Map(ordinary.map(record => [record.serial, record]));
   const bindingByKey = new Map();
   const boundSerials = new Set();
@@ -170,19 +178,22 @@ function planUpdates(ordinary, bindings, definitions) {
     boundSerials.add(serial);
   }
   const updates = new Map();
-  for (const {key, name, threshold} of definitions) {
+  for (const {key, name, threshold, description} of definitions) {
     const serial = bindingByKey.get(key);
     if (serial === undefined || updates.has(serial)) {
       fail('ACHIEVEMENT_BINDING_REQUIRED', 'Each update requires a unique business key with a native serial binding.', {key});
     }
-    if (name === undefined && threshold === undefined) {
-      fail('INVALID_ACHIEVEMENT_CONFIG', 'Each update needs a name or threshold.', {key});
+    if (name === undefined && threshold === undefined && description === undefined) {
+      fail('INVALID_ACHIEVEMENT_CONFIG', 'Each update needs a name, threshold, or description.', {key});
+    }
+    if (description !== undefined && editorVersion !== cn72) {
+      fail('ACHIEVEMENT_LAYOUT_UNSUPPORTED', 'Offline description updates require the observed CNRELWin7.2.0 layout.', {key, serial, editorVersion});
     }
     const prior = native.get(serial);
     const update = {};
-    for (const [property, value] of Object.entries({name, threshold})) {
+    for (const [property, value] of Object.entries({name, threshold, description: description === '' ? null : description})) {
       if (value === undefined || value === prior[property]) continue;
-      if (prior[property] === null) {
+      if (prior[property] === null && property !== 'description') {
         fail('ACHIEVEMENT_LAYOUT_UNSUPPORTED', 'An offline update can only replace an existing observed field.', {key, serial, property});
       }
       update[property] = value;
@@ -190,6 +201,16 @@ function planUpdates(ordinary, bindings, definitions) {
     updates.set(serial, {key, serial, update});
   }
   return updates;
+}
+
+function updateDescription(data, description) {
+  const parts = fields(data);
+  const existing = parts.findIndex(part => part.id === descriptionField);
+  const index = existing >= 0 ? existing : parts.findIndex(part => part.id > descriptionField);
+  const raw = parts.map(part => part.raw);
+  const encoded = description === null ? [] : [field(descriptionField, 2, Buffer.from(description, 'utf8'))];
+  raw.splice(index < 0 ? raw.length : index, existing < 0 ? 0 : 1, ...encoded);
+  return Buffer.concat(raw);
 }
 
 function updateBytes(seed, updates) {
@@ -203,6 +224,7 @@ function updateBytes(seed, updates) {
     let data = part.data;
     if (update.name !== undefined) data = replace(data, 2, 2, Buffer.from(update.name, 'utf8'));
     if (update.threshold !== undefined) data = replace(data, 6, 0, update.threshold);
+    if (update.description !== undefined) data = updateDescription(data, update.description);
     return field(4, 2, data);
   });
   return wrap(seed, replace(payload, 25, 2, replace(peripheral, 3, 2, Buffer.concat(ordinary))));
@@ -228,7 +250,7 @@ export function applyAchievements(args, workspace) {
       observedEditorVersions,
     });
   }
-  const updates = planUpdates(before.configuration.ordinary, mapping.serials, definitions);
+  const updates = planUpdates(before.configuration.ordinary, mapping.serials, definitions, before.editorVersion);
   const changes = [...updates.values()].map(({key, serial, update}) => ({key, serial, fields: Object.keys(update)})).filter(change => change.fields.length);
   const candidate = changes.length ? updateBytes(bytes, updates) : bytes;
   const outputSha256 = sha(candidate);

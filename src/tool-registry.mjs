@@ -47,7 +47,7 @@ register('list_maps','List the saves in the game\'s save list, newest first: the
 register('inspect_map','Read GIL header and actual node graph IDs, names, types and counts (nodeCount, and editorCount: the size the editor counts against its limit of 3000).',{mapPath:z.string()},a=>service.inspectMap(a),true);
 register('scene_inspect_achievements','Read observed achievement definitions and native serials from a GIL. Configuration may be absent or contain unknown fields. Reports file evidence only.',
   {mapPath:z.string().min(1)},a=>service.inspectAchievements(a),true);
-register('scene_apply_achievements','Update existing ordinary achievement names or thresholds in an isolated CNRELWin7.1.0 or CNRELWin7.2.0 test GIL. Requires the observed source hash, level identity and native serial bindings. Produces a workspace copy with static readback.',
+register('scene_apply_achievements','Update existing ordinary achievement names or thresholds in an isolated CNRELWin7.1.0 or CNRELWin7.2.0 test GIL, or descriptions in CNRELWin7.2.0. Requires the observed source hash, level identity and native serial bindings. Produces a workspace copy with static readback.',
   achievementApplySchema.shape,a=>service.applyAchievements(a));
 register('create_project','Copy a saved map into an isolated project; preserve original. Target graph may be absent until editor setup is completed.',{projectId,mapPath:z.string(),targetGraphId:graphId.optional()},a=>service.createProject(a));
 register('get_project','Read current source, configured target and working map summary.',{projectId},a=>service.getProject(a),true);
