@@ -93,6 +93,8 @@ console.log(output.mapPath, output.outputSha256, output.changes, reused.changes)
 
 旧实验的原生触发、查询和重复绝对设置探针已在固定源 `985346b545beba4a65e50c8b36aa6f858bc8b2eb` 上保全。`run-probe.mjs offline` 重新编译并读回 39 个节点、52 条连线，GIL SHA-256 `13d75d79c55d49a3be4b1b46f25a11feb3303b0a44c16f221a03f35f3780ddd1`。该结果使用合成序号，客户端导入和运行均待验。[旧实验和官方取证步骤](https://github.com/FurinyaDev/Slay-the-Heavens-Fork-A/blob/985346b545beba4a65e50c8b36aa6f858bc8b2eb/experiments/native-persistence-probe/achievements/README.md)
 
-同一独立实验关卡中的官方客户端手动试玩，已在真实序号 `2` 上观察到查询未完成、两次绝对设置 `1`、查询仍未完成、设置到门槛 `2` 后查询已完成，以及进入结算分支。退出再进入及「重新挑战」两项对照的首次查询均未完成。后两次采集时本机存档哈希已偏离基线，「重新挑战」前也没有完成态查询记录。正式启动模式、所用预设、结算结果和部署后的跨实例持久化仍待验。[试验事件与快照证据](native-persistence-integration.zh-CN.md#官方客户端手动试玩)
+同一独立实验关卡中的官方客户端手动试玩，已在真实序号 `2` 上观察到查询未完成、两次绝对设置 `1`、查询仍未完成、设置到门槛 `2` 后查询已完成，以及进入结算分支。退出再进入及「重新挑战」两项对照的首次查询均未完成。后两次采集时本机存档哈希已偏离基线，「重新挑战」前也没有完成态查询记录。这组日志的启动模式、所用预设和结算结果仍待确认。[试验事件与快照证据](native-persistence-integration.zh-CN.md#官方客户端手动试玩)
 
-需要当前授权且独立的官方实验关卡。保存前后文件匹配同一关卡并逐项变更，记录权限与编辑器版本、注册后的序号、新建和删除重建行为、名称/描述/稀有度/计数、两开关、极致图标和校验规则。导入候选后保存重开，核对实际序号、配置、探针绑定和实际设置/查询。再按旧实验矩阵测试真实跨局、跨实例、重复绝对设置、正常结算和官方成就记录。极致成就应使用至少五个普通成就、有效名称和图片的独立用例。当前记录的玩家持久结果为 `unknown`。[官方成就说明](https://act.mihoyo.com/ys/ugc/tutorial/detail/mh65jrr2yj3i) · [执行节点](https://act.mihoyo.com/ys/ugc/tutorial/detail/mhw66orrrfkm) · [查询节点](https://act.mihoyo.com/ys/ugc/tutorial/detail/mhwbqlrw655q)
+在用户确认已上线的测试小版本中，同一玩家首局解锁「EXP 成就验证」，第二局重进只按 `1` 查询后退出。第二局退出后，玩家页仍显示已获普通成就及获得记录。正式第二局的节点查询返回及上传 GIL 的确切哈希仍未知。[已上线小版本的玩家页证据](native-persistence-integration.zh-CN.md#已上线测试小版本的玩家页)
+
+需要当前授权且独立的官方实验关卡。保存前后文件匹配同一关卡并逐项变更，记录权限与编辑器版本、注册后的序号、新建和删除重建行为、名称/描述/稀有度/计数、两开关、极致图标和校验规则。导入候选后保存重开，核对实际序号、配置、探针绑定和实际设置/查询。再按实验矩阵核对正式实例首次节点查询、重复绝对设置、结算和成就记录。极致成就应使用至少五个普通成就、有效名称和图片的独立用例。原生存档跨实例恢复与极致成就仍待独立验收。[官方成就说明](https://act.mihoyo.com/ys/ugc/tutorial/detail/mh65jrr2yj3i) · [执行节点](https://act.mihoyo.com/ys/ugc/tutorial/detail/mhw66orrrfkm) · [查询节点](https://act.mihoyo.com/ys/ugc/tutorial/detail/mhwbqlrw655q)
