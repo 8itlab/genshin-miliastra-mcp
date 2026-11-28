@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
-import {inspectAchievements} from '../src/scene/achievements.mjs';
-import {container, field, one, replace, wrap} from '../src/scene/wire.mjs';
+import {applyAchievements, inspectAchievements} from '../src/scene/achievements.mjs';
+import {container, field, fields, one, replace, wrap} from '../src/scene/wire.mjs';
 
 const sample = name => fileURLToPath(new URL(`../knowledge/samples/gil/${name}.gil`, import.meta.url));
 const editorSample = fileURLToPath(new URL('./fixtures/editor-2026-10-13-camera.gil', import.meta.url));
@@ -75,6 +76,97 @@ test('keeps unknown fields and rarity values unresolved', t => {
   assert.deepEqual(result.verification.unknownFieldPaths, ['f25.f3.f99']);
 });
 
+function updateArgs(mapPath = editorSample, overrides = {}) {
+  const state = inspectAchievements({mapPath});
+  return {
+    mapPath,
+    testCopyConfirmed: true,
+    mapping: {
+      sourceSha256: state.sourceSha256,
+      levelIdentity: '1073742446',
+      configVersion: 'probe-v1',
+      serials: [{key: 'probe.first', serial: 2}],
+    },
+    definitions: [{key: 'probe.first', name: 'EXP 成就验证', threshold: 2}],
+    ...overrides,
+  };
+}
+
+test('writes a verified copy of a real editor save and keeps the native serial across retries', t => {
+  const workspace = temporaryDirectory(t);
+  const original = fs.readFileSync(editorSample);
+  const args = updateArgs();
+  const result = applyAchievements(args, workspace);
+  assert.notEqual(result.mapPath, editorSample);
+  assert.equal(path.dirname(result.mapPath), path.join(fs.realpathSync(workspace), 'scenes', 'saves'));
+  assert.deepEqual(result.mapping.serials, [{key: 'probe.first', serial: 2}]);
+  assert.equal(result.mapping.configVersion, 'probe-v1');
+  assert.equal(result.sourceSha256, '855599eaa07fda762d5ff34667f3a1de1f7308be6209bc5d125ce3ad36c64a5e');
+  assert.deepEqual(result.configuration.ordinary[0], {
+    serial: 2, name: 'EXP 成就验证', rarity: 'gold', rarityCode: 1, threshold: 2, description: null,
+  });
+  assert.deepEqual(result.changes, [{key: 'probe.first', serial: 2, fields: ['name', 'threshold']}]);
+  assert.equal(result.verification.status, 'static-readback-verified');
+  assert.equal(result.verification.runtime, 'unknown');
+  const output = fs.readFileSync(result.mapPath);
+  assert.deepEqual(fs.readFileSync(editorSample), original);
+  assert.equal(inspectAchievements({mapPath: result.mapPath}).sourceSha256, result.outputSha256);
+  assert.equal(applyAchievements(args, workspace).mapPath, result.mapPath);
+  const repeated = applyAchievements({...args, mapPath: result.mapPath, mapping: result.mapping}, workspace);
+  assert.deepEqual(repeated.changes, []);
+  assert.equal(repeated.outputSha256, result.outputSha256);
+  assert.deepEqual(fs.readFileSync(repeated.mapPath), output);
+});
+
+test('updates more than one mapped record without touching opaque achievement or surrounding fields', t => {
+  const second = Buffer.concat([replace(one(one(one(container(fs.readFileSync(editorSample)), 25), 3), 4), 1, 0, 3), field(77, 2, Buffer.from('opaque entry'))]);
+  const input = modifyAchievementDomain(t, domain => Buffer.concat([domain, field(4, 2, second), field(64, 0, 19)]));
+  const args = updateArgs(input);
+  args.mapping.serials.push({key: 'probe.second', serial: 3});
+  args.definitions.push({key: 'probe.second', threshold: 4});
+  const result = applyAchievements(args, temporaryDirectory(t));
+  assert.deepEqual(result.configuration.ordinary.map(r => [r.serial, r.threshold]), [[2, 2], [3, 4]]);
+  const raw = file => container(fs.readFileSync(file));
+  assert.deepEqual(fields(raw(input)).filter(f => f.id !== 25), fields(raw(result.mapPath)).filter(f => f.id !== 25));
+  assert.deepEqual(fields(one(raw(input), 25)).filter(f => f.id !== 3), fields(one(raw(result.mapPath), 25)).filter(f => f.id !== 3));
+  const domain = one(one(raw(result.mapPath), 25), 3);
+  assert.equal(one(domain, 64, 0), 19n);
+  assert.deepEqual(one(fields(domain).filter(f => f.id === 4)[1].data, 77), Buffer.from('opaque entry'));
+  assert.equal(result.mapping.serials.length, 2);
+});
+
+test('refuses stale provenance, unmapped and missing IDs, and unverified configuration without publishing', t => {
+  const workspace = temporaryDirectory(t);
+  const args = updateArgs();
+  const failureCases = [
+    [{...args, mapping: {...args.mapping, sourceSha256: '0'.repeat(64)}}, 'ACHIEVEMENT_SOURCE_CHANGED'],
+    [{...args, mapping: {...args.mapping, levelIdentity: '123'}}, 'ACHIEVEMENT_LEVEL_MISMATCH'],
+    [{...args, definitions: [{key: 'probe.unregistered', threshold: 2}]}, 'ACHIEVEMENT_BINDING_REQUIRED'],
+    [{...args, mapping: {...args.mapping, serials: [{key: 'probe.first', serial: 5}]}}, 'ACHIEVEMENT_BINDING_REQUIRED'],
+    [{...args, mapping: {...args.mapping, serials: [...args.mapping.serials, {key: 'probe.other', serial: 2}]}}, 'ACHIEVEMENT_BINDING_REQUIRED'],
+    [{...args, definitions: [{key: 'probe.first', threshold: 0}]}, 'INVALID_ACHIEVEMENT_CONFIG'],
+    [{...args, definitions: [{key: 'probe.first', threshold: 11}]}, 'INVALID_ACHIEVEMENT_CONFIG'],
+    [{...args, definitions: [{key: 'probe.first', threshold: 2, rarity: 'bronze'}]}, 'INVALID_ACHIEVEMENT_CONFIG'],
+    [{...args, enabled: false}, 'INVALID_ACHIEVEMENT_CONFIG'],
+    [{...args, testCopyConfirmed: false}, 'INVALID_ACHIEVEMENT_CONFIG'],
+    [{...args, outputName: '../escape'}, 'INVALID_ACHIEVEMENT_CONFIG'],
+  ];
+  for (const [params, code] of failureCases) assert.throws(() => applyAchievements(params, workspace), {code});
+  assert.deepEqual(fs.readdirSync(workspace), []);
+});
+
+test('refuses to replace a different existing output file', t => {
+  const workspace = temporaryDirectory(t);
+  const output = path.join(workspace, 'scenes', 'saves', 'fixed.gil');
+  fs.mkdirSync(path.dirname(output), {recursive: true});
+  fs.writeFileSync(output, 'existing file');
+  assert.throws(() => applyAchievements(updateArgs(editorSample, {outputName: 'fixed'}), workspace), {
+    code: 'ACHIEVEMENT_OUTPUT_CONFLICT',
+  });
+  assert.equal(fs.readFileSync(output, 'utf8'), 'existing file');
+  assert.deepEqual(fs.readdirSync(path.dirname(output)), ['fixed.gil']);
+});
+
 test('rejects a GIA or unknown container kind even under a .gil filename', t => {
   const workspace = temporaryDirectory(t);
   for (const kind of [3, 99]) {
@@ -83,5 +175,17 @@ test('rejects a GIA or unknown container kind even under a .gil filename', t => 
     const file = path.join(workspace, `wrong-kind-${kind}.gil`);
     fs.writeFileSync(file, bytes);
     assert.throws(() => inspectAchievements({mapPath: file}), {code: 'INVALID_GIL'});
+    const args = updateArgs();
+    args.mapPath = file;
+    args.mapping.sourceSha256 = createHash('sha256').update(bytes).digest('hex');
+    assert.throws(() => applyAchievements(args, workspace), {code: 'INVALID_GIL'});
   }
+});
+
+test('does not follow a redirected workspace output directory', t => {
+  const workspace = temporaryDirectory(t);
+  const elsewhere = temporaryDirectory(t);
+  fs.symlinkSync(elsewhere, path.join(workspace, 'scenes'), 'junction');
+  assert.throws(() => applyAchievements(updateArgs(), workspace), {code: 'INVALID_WORKSPACE'});
+  assert.deepEqual(fs.readdirSync(elsewhere), []);
 });
