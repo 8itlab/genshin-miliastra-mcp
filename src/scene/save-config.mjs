@@ -286,7 +286,7 @@ function editorVersionOf(root){
   try{return text(optional(sub(root,29),1,2))||null;}catch{return null;}
 }
 
-function inspectBytes(mapPath,bytes){
+export function inspectSaveConfigBytes(mapPath,bytes){
   const payload=container(bytes);
   if(bytes.readUInt32BE(12)!==2)throw new Error('Container is not a GIL level.');
   const root=fields(payload),graphLibrary=fields(optional(root,10,2));
@@ -342,7 +342,7 @@ function inspectBytes(mapPath,bytes){
 
 export function inspectSaveConfig(args){
   const {mapPath}=argumentsOf(inspectSaveConfigSchema,args);
-  try{return inspectBytes(mapPath,readMap(mapPath));}catch(error){
+  try{return inspectSaveConfigBytes(mapPath,readMap(mapPath));}catch(error){
     if(error.code)throw error;
     fail('INVALID_GIL','Cannot read native save configuration in this level.',{mapPath,reason:error.message});
   }
@@ -472,13 +472,13 @@ export function applySaveConfig(args,workspace){
   const sourceSha256=sha(bytes);
   if(sourceSha256!==mapping.sourceSha256)fail('SAVE_CONFIG_SOURCE_CHANGED','The mapping belongs to a different GIL revision.',{sourceSha256});
   let before;
-  try{before=inspectBytes(file,bytes);}catch(error){fail('INVALID_GIL','Cannot read native save configuration in this level.',{mapPath:file,reason:error.message});}
+  try{before=inspectSaveConfigBytes(file,bytes);}catch(error){fail('INVALID_GIL','Cannot read native save configuration in this level.',{mapPath:file,reason:error.message});}
   if(before.mapId!==mapping.levelIdentity)fail('SAVE_CONFIG_LEVEL_MISMATCH','The mapping level identity does not match the GIL.',{levelIdentity:before.mapId});
   const desired=planTemplateEdit(before,template);
   const candidate=updateTemplate(bytes,before.templates[0],desired),outputSha256=sha(candidate);
   const result=publishVerifiedSaveCopy({workspace,outputName,bytes:candidate,outputSha256,basename:'save-config',errorPrefix:'SAVE_CONFIG',
     verify(output,staged){
-      const readback=inspectBytes(output,staged);
+      const readback=inspectSaveConfigBytes(output,staged);
       if(readback.evidence.fileSha256!==outputSha256||readback.mapId!==before.mapId||!isDeepStrictEqual(readback.templates,[desired])){
         fail('SAVE_CONFIG_READBACK_MISMATCH','The staged GIL does not match the expected template configuration.');
       }

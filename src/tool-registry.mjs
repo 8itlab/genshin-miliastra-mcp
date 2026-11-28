@@ -12,6 +12,7 @@ import { searchKnowledge, readKnowledge } from './knowledge.mjs';
 import { achievementApplySchema } from './scene/achievements.mjs';
 import { imageCatalog } from './scene/images.mjs';
 import { applySaveConfigSchema, inspectSaveConfigSchema, validateSaveConfigSchema } from './scene/save-config.mjs';
+import { copyNativeSaveGraphSchema } from './scene/native-save-graph.mjs';
 import { listSceneEntities, removeEntities, listCameras, setCamera, listPrefabs, addPrefab, updatePrefab, addShapePrefab, previewShapes, listRespawnPoints, addRespawnPoint, setPlayerCount, setRevive, listFactions, setFactionHostility, getLevelSettings, setLevelSettings, getTerrain, setTerrain, addGraph, addCreatureSkill, listCreatureSkills, setCreatureLogic, addComponents, listComponents, addProgressBar, addTextBox, addImage, listInterface, addUnitStatus, listUnitStatuses, addEnvironment, listEnvironments, addLight, listClasses, setClass, addSignal, addCardSelector, SIGNAL_PARAMETER_TYPES, signalDeclarationFaults, listSignals, addGlobalTimer, listGlobalTimers, addTimerDisplay, listPresetPoints, addPresetPoint, setSpawn, addCurrency, listCurrencies, addSkill, listSkills, addItem, addShop, listItems, addButton } from './scene-save.mjs';
 import { setClientScript, listClientScripts, addClientUi, addClientTemplate, removeClient, checkClientScripts, getClientUi, CLIENT_SCRIPT_TYPES, CLIENT_FILL_SHAPES } from './scene-save.mjs';
 import { readSimulatorSave, remapLuaNumbers, serverGraphSource } from './simulator-import.mjs';
@@ -573,6 +574,8 @@ register('scene_validate_save_config','Compare expected structure or local-save 
   validateSaveConfigSchema.shape,a=>service.validateSaveConfig(a),true);
 register('scene_apply_save_config','Update the one already-registered CNRELWin7.2.0 template with a recognized slot. Set enabled, bind an unassigned entry to an existing registered one-integer structure, or change the bound length between 1 and 2. Publishes a workspace copy after static readback.',
   applySaveConfigSchema.shape,a=>service.applySaveConfig(a));
+register('scene_copy_native_save_graph','Copy the complete native player graph from an official same-level CNRELWin7.2.0 witness into the existing graph slot of an isolated GIL copy. Requires exact input hashes, matching registration, graph identity and player mount. Verifies static bytes and preserves opaque graph fields.',
+  copyNativeSaveGraphSchema.shape,a=>service.copyNativeSaveGraph(a));
 register('scene_list_preset_points','List the preset points (预设点) of a save: id, name, position, rotation, and which one players start at. Read-only.',{
   mapPath:z.string().optional()
 },a=>listPresetPoints(a),true);

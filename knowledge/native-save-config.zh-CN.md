@@ -127,10 +127,23 @@ JS
 
 升级优先保留已发布模板、结构和成员身份，按官方允许的方式追加条目或成员。配置验证顶多证明当前文件，既有玩家运行数据的恢复需要独立实测。TASK-53 的正式 Schema 等待同一实验关卡身份的官方导入、容量测量、新玩家首次进场、正常退出后新实例、内外层截断、旧档增量加载、断网与强杀收据。实验代码和异常用例复用上面固定的 STH 探针。
 
+## 从官方见证存档复制玩家图
+
+`scene_copy_native_save_graph` 在工作区创建一份 GIL 副本，将同一关卡的官方保存见证中完整的玩家服务器图写入既有图槽。适用于 CNRELWin7.2.0、已启用的已注册单槽模板，以及带 Type 26 针脚和相应 affiliation 的原生结构体图。输出按原字节保留图节点、针脚和 affiliation 的未知字段。
+
+传入 `mapPath`、`witnessMapPath`、两份文件的 `sourceSha256` 和 `witnessSha256`、内嵌 `levelIdentity`、`graphId` 以及 `testCopyConfirmed: true`。目标与见证的图 ID、图名和图类型须一致，且均有同一唯一且启用的玩家模板挂载。图外上下文须逐字节一致，包括模板、结构定义、节点定义和注册。允许官方保存样本中已观察到的 `f46` 第一记录的两个整数变化，副本保留目标的全部 `f46`。
+
+```sh
+MILIASTRA_ALLOW_LIVE_WRITE=0 node scripts/dev/mcp_cli.mjs call scene_copy_native_save_graph args.json
+```
+
+返回 `graphSha256`、`outputSha256`、实际模板与结构 ID、玩家模板 ID及工作区副本路径。重复传入同一参数可复用同字节副本。结果为离线读回，官方导入、运行及持久性均为 `unknown`。TypeScript 编译仍使用 `write_graphs`。
+
 ## 回归
 
 ```sh
 MILIASTRA_ALLOW_LIVE_WRITE=0 node --test tests/native-save-config.test.mjs
+MILIASTRA_ALLOW_LIVE_WRITE=0 node --test tests/native-save-graph.test.mjs
 ```
 
 覆盖官方负对照、独立合成正例、错误 GIL 种类、镜像/计数冲突、重复 ID、缺失注册与节点定义、错误节点引脚、不可解码节点、模板区指纹、未知模板布局、结构体与成员身份冲突、声明违规及源文件字节保全。合成夹具只提供离线格式覆盖。`npm run test:host` 包含同一声明在 MCP 和薄 CLI 上的读回比对。
