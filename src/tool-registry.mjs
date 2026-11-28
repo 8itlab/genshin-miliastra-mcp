@@ -13,6 +13,7 @@ import { achievementApplySchema } from './scene/achievements.mjs';
 import { achievementGraphBindingsSchema } from './scene/achievement-graph-bindings.mjs';
 import { issuedAchievementTransferSchema } from './scene/issued-achievement-transfer.mjs';
 import { copyNativeSaveRegistrationSchema } from './scene/native-save-registration.mjs';
+import { createNativeSaveSchema } from './scene/native-save-create.mjs';
 import { imageCatalog } from './scene/images.mjs';
 import { applySaveConfigSchema, inspectSaveConfigSchema, validateSaveConfigSchema } from './scene/save-config.mjs';
 import { compareNativeSaveUpgradeSchema } from './scene/native-save-upgrade.mjs';
@@ -599,6 +600,8 @@ register('scene_build_native_save_graph','Compile trusted Genshin-TS with the ex
   code:z.string().min(1).max(200000),
   binding:z.object({templateId:graphId,structId:graphId,member:z.string().min(1).max(200)}).strict(),
 },a=>service.buildNativeSaveGraph(a));
+register('scene_create_native_save','Create a native player-save candidate in one call from compatible CNRELWin7.2.0 GILs. Pin the target without a native save registration, the official enabled single-slot integer registration donor, and an official typed graph witness by SHA-256 and embedded level identity. Supply trusted Genshin-TS playerGraph code using __MCP_GRAPH_ID__ and __MCP_GRAPH_NAME__ with the native-save-v1 read and write markers. The tool mounts the graph to the player, optionally adds a button, and publishes one verified workspace GIL after explicit test-copy confirmation. Official import, current capacity, runtime and cross-session persistence require separate evidence.',
+  createNativeSaveSchema.shape,a=>service.createNativeSave(a));
 register('scene_list_preset_points','List the preset points (预设点) of a save: id, name, position, rotation, and which one players start at. Read-only.',{
   mapPath:z.string().optional()
 },a=>listPresetPoints(a),true);

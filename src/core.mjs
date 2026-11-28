@@ -9,6 +9,7 @@ import { applySaveConfig, inspectSaveConfig, validateSaveConfig } from './scene/
 import { compareNativeSaveUpgrade } from './scene/native-save-upgrade.mjs';
 import { copyNativeSaveGraph } from './scene/native-save-graph.mjs';
 import { buildNativeSaveGraph } from './scene/native-save-build.mjs';
+import { createNativeSave } from './scene/native-save-create.mjs';
 import { copyNativeSaveRegistration, copyNativeSaveRegistrationSchema } from './scene/native-save-registration.mjs';
 import { assertIsolatedSaveWorkspace, publishVerifiedSaveCopy } from './scene/save-copy.mjs';
 import { sha, fail, packageRoot, inspectBytes, inspectFile, inspectGia, inject, readSavedGraphs } from './adapter.mjs';
@@ -410,6 +411,10 @@ export class Service {
   }
   copyNativeSaveGraph(args) {
     return copyNativeSaveGraph({...args,mapPath:this.assertRead(args.mapPath),witnessMapPath:this.assertRead(args.witnessMapPath)},this.workspace);
+  }
+  createNativeSave(args) {
+    return createNativeSave(args,{workspace:this.workspace,resolvePath:file=>this.assertRead(file),
+      buildGraph:(workspace,request)=>new Service({workspace,saveRoots:[],allowLive:false}).buildNativeSaveGraph(request)});
   }
   async buildNativeSaveGraph(args) {
     const {code,protocol,testCopyConfirmed,...request}=args;
