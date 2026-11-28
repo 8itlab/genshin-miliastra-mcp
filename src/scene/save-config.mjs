@@ -20,7 +20,7 @@ const uint32=z.number().int().min(0).max(0xffffffff);
 const float32=z.number().finite().refine(value=>Number.isFinite(Math.fround(value)),'Value must fit float32.');
 const defaults={GUID:uint32,整数:int32,布尔值:z.boolean(),浮点数:float32,字符串:z.string(),三维向量:z.tuple([float32,float32,float32]),
   阵营:uint32,配置ID:uint32,元件ID:uint32};
-const member=z.object({name,type:z.enum([...types.values()]),default:z.unknown().optional(),innerLength:z.number().int().safe().positive().optional()})
+const member=z.object({name,memberId:id.optional(),type:z.enum([...types.values()]),default:z.unknown().optional(),innerLength:z.number().int().safe().positive().optional()})
   .strict().superRefine((field,ctx)=>{
     const list=field.type.endsWith('列表'),valueSchema=defaults[list?field.type.slice(0,-2):field.type];
     if(field.default!==undefined&&!(list?z.array(valueSchema):valueSchema).safeParse(field.default).success)
@@ -29,10 +29,12 @@ const member=z.object({name,type:z.enum([...types.values()]),default:z.unknown()
       ctx.addIssue({code:z.ZodIssueCode.custom,path:['innerLength'],message:'Inner length applies to lists and must fit their defaults.'});
   });
 function unique(values,key){return new Set(values.map(v=>v[key])).size===values.length;}
-const structure=z.object({name,structId:id.optional(),fields:z.array(member).max(50).refine(v=>unique(v,'name'),'Duplicate member name.').optional()}).strict();
+function uniqueDeclaredIds(values,key){return unique(values.filter(value=>value[key]!==undefined),key);}
+const structure=z.object({name,structId:id.optional(),internalId:id.optional(),fields:z.array(member).max(50)
+  .refine(v=>unique(v,'name')&&uniqueDeclaredIds(v,'memberId'),'Duplicate member name or ID.').optional()}).strict();
 const template=z.object({name,enabled:z.boolean(),entries:z.array(z.object({structure:name,outerLength:z.number().int().min(1).max(200)}).strict())
   .max(100).refine(v=>unique(v,'structure'),'Duplicate template structure.')}).strict();
-const expected=z.object({structures:z.array(structure).max(999).refine(v=>unique(v,'name')&&unique(v.filter(r=>r.structId!==undefined),'structId'),
+const expected=z.object({structures:z.array(structure).max(999).refine(v=>unique(v,'name')&&uniqueDeclaredIds(v,'structId')&&uniqueDeclaredIds(v,'internalId'),
   'Duplicate structure name or ID.').optional(),template:template.nullable().optional()}).strict().refine(v=>v.structures!==undefined||v.template!==undefined,
   'Give structures or a template expectation.');
 export const inspectSaveConfigSchema=z.object({mapPath:z.string().min(1)}).strict();
@@ -168,11 +170,45 @@ function readLibrary(data){
   return listed;
 }
 
+function fieldLayout(parts){
+  const counts=new Map();
+  for(const {id,wire} of parts){
+    const key=`${id}:${wire}`;
+    const entry=counts.get(key)??{number:id,wireType:wire,count:0};
+    entry.count++;
+    counts.set(key,entry);
+  }
+  return [...counts.values()].sort((a,b)=>a.number-b.number||a.wireType-b.wireType);
+}
+
+function tryFields(data){
+  if(data===undefined)return null;
+  try{return fields(data);}catch{return null;}
+}
+
+// Fingerprint wire records for comparing consecutive editor exports without exposing their contents.
+function inspectSaveLibrary(root,issues){
+  const sections=root.filter(f=>f.id===31).map(section=>{
+    const parts=section.wire===2?tryFields(section.data):null;
+    const templateRecords=parts&&parts.filter(f=>f.id===1&&f.wire===2).map(record=>{
+      const nested=tryFields(record.data);
+      return {wireSha256:sha(record.raw),fields:nested&&fieldLayout(nested)};
+    });
+    return {wireType:section.wire,wireSha256:sha(section.raw),fields:parts&&fieldLayout(parts),templateRecords};
+  });
+  const unsupported=sections.length>1||sections.some(section=>section.fields===null);
+  if(unsupported)issues.push({code:'UNSUPPORTED_SAVE_LIBRARY_LAYOUT',path:'f31'});
+  const templateRecordCount=unsupported?null:(sections[0]?.templateRecords.length??0);
+  const unknownTemplateLayout=sections.some(section=>section.fields?.some(f=>f.wireType!==2||![1,3].includes(f.number)));
+  return {templateStatus:unsupported||templateRecordCount||unknownTemplateLayout?'unknown':'absent',templateRecordCount,
+    saveLibrary:{status:unsupported?'unknown':sections.length?'observed':'absent',sections}};
+}
+
 function readConfig(mapPath){
   const bytes=readMap(mapPath);
   const payload=container(bytes);
   if(bytes.readUInt32BE(12)!==2)throw new Error('Container is not a GIL level.');
-  const root=fields(payload),graphLibrary=fields(optional(root,10,2)),saveLibrary=sub(root,31);
+  const root=fields(payload),graphLibrary=fields(optional(root,10,2));
 
   const issues=[],records=[];
   wireFields(graphLibrary,6,2).forEach((record,index)=>{
@@ -203,13 +239,12 @@ function readConfig(mapPath){
     for(const ref of refs)if(ref.structId===row.structId)nodeReferences[ref.role].push(ref.nodeId);
     return {...row,libraryRegistered:registered?registered.has(row.structId):null,nodeReferences,nodeReferenceStatus};
   });
-  const templateRecordCount=saveLibrary.filter(f=>f.id===1&&f.wire===2).length;
-  const unknownTemplateLayout=saveLibrary.some(f=>f.wire!==2||![1,3].includes(f.id));
+  const {templateStatus,templateRecordCount,saveLibrary}=inspectSaveLibrary(root,issues);
   const mapId=optional(root,1,0)?.toString()??null,mapName=optional(root,2,2);
   return {mapPath,mapId,mapName:mapName?text(mapName):null,structures,structureStatus,templates:[],
-    templateStatus:templateRecordCount||unknownTemplateLayout?'unknown':'absent',enabledTemplateId:null,
-    capacity:{...capacity},issues,evidence:{kind:'offline-gil',decoderVersion:1,gilSchema:bytes.readUInt32BE(4),
-      fileSha256:sha(bytes),templateRecordCount,officialImport:'unknown',persistence:'unknown'}};
+    templateStatus,enabledTemplateId:null,
+    capacity:{...capacity},issues,evidence:{kind:'offline-gil',decoderVersion:2,gilSchema:bytes.readUInt32BE(4),
+      fileSha256:sha(bytes),templateRecordCount,saveLibrary,officialImport:'unknown',persistence:'unknown'}};
 }
 
 export function inspectSaveConfig(args){
@@ -233,6 +268,7 @@ function compareStructures(config,expected,checks){
     if(!actual)continue;
     const path=`structures.${row.name}`;
     if(row.structId!==undefined)match(`${path}.structId`,actual.structId,row.structId);
+    if(row.internalId!==undefined)match(`${path}.internalId`,actual.internalId,row.internalId);
     const registrationPath=`${path}.libraryRegistered`;
     if(actual.libraryRegistered===null)checks.push({path:registrationPath,status:'unknown'});
     else match(registrationPath,actual.libraryRegistered,true);
@@ -247,6 +283,7 @@ function compareStructures(config,expected,checks){
     for(const member of row.fields){
       const field=members.get(member.name),fieldPath=`${path}.fields.${member.name}`;
       if(!field)continue;
+      if(member.memberId!==undefined)match(`${fieldPath}.memberId`,field.memberId,member.memberId);
       if(field.type===null)checks.push({path:`${fieldPath}.type`,status:'unknown'});
       else match(`${fieldPath}.type`,field.type,member.type);
       if(member.innerLength!==undefined)checks.push({path:`${fieldPath}.innerLength`,status:'unknown'});

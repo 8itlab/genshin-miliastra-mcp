@@ -8,6 +8,7 @@ import {container, field, fields, one, replace, wrap} from './wire.mjs';
 
 const achievementPath = 'f25.f3';
 const officialGuide = 'https://act.mihoyo.com/ys/ugc/tutorial/detail/mh65jrr2yj3i';
+const observedEditorVersions = ['CNRELWin7.1.0', 'CNRELWin7.2.0'];
 const utf8 = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true});
 
 function unsupported(fieldPath, message) {
@@ -297,8 +298,11 @@ export function applyAchievements(args, workspace) {
   if (before.levelIdentity !== mapping.levelIdentity) {
     fail('ACHIEVEMENT_LEVEL_MISMATCH', 'The mapping level identity does not match the embedded GIL level identity.', {levelIdentity: before.levelIdentity});
   }
-  if (!before.configuration || before.editorVersion !== 'CNRELWin7.1.0') {
-    fail('ACHIEVEMENT_LAYOUT_UNSUPPORTED', 'Offline updates currently require the observed CNRELWin7.1.0 editor layout.', {editorVersion: before.editorVersion});
+  if (!before.configuration || !observedEditorVersions.includes(before.editorVersion)) {
+    fail('ACHIEVEMENT_LAYOUT_UNSUPPORTED', 'Offline updates require an existing achievement domain in an observed editor layout.', {
+      editorVersion: before.editorVersion,
+      observedEditorVersions,
+    });
   }
   const updates = planUpdates(before.configuration.ordinary, mapping.serials, definitions);
   const changes = [...updates.values()].map(({key, serial, update}) => ({key, serial, fields: Object.keys(update)})).filter(change => change.fields.length);

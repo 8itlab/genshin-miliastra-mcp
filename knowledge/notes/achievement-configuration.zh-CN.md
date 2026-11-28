@@ -24,17 +24,23 @@
 | 官方教学 `knowledge/samples/gil/mh3id60oxiqw_信号.gil` | `6334e0fdcefd9dc321f9e046e5a5689b44dc1e8f10b70cb0fd918168886a443b` |
 | 官方无成就域 `knowledge/samples/gil/mh055pi9lit0_特效.gil` | `4be7e7b35e5e518c009a8696c315188a15ebccd6c2aeb946b83386fdff6086d4` |
 | 7.1 编辑器 `tests/fixtures/editor-2026-10-13-camera.gil` | `855599eaa07fda762d5ff34667f3a1de1f7308be6209bc5d125ce3ad36c64a5e` |
+| 7.2 编辑器 `tests/fixtures/editor-2026-11-18-terrain-sample.gil` | `c33a11a52a8cdc3878cf4ad89edfdfb6b1f2fd4a0ac502fda83308df9f3359b7` |
+
+7.2 编辑器样本的关卡身份是 `1073742706`，已有普通成就序号 `2`。另对本地编辑器 125 份存档作只读扫描（92 份 `CNRELWin7.2.0`、33 份 `CNRELWin7.1.0`），全部成就域的原始字节一致，域 SHA-256 `a7f3dd23684d16e00ef69961b5544b31720213e6077638a442c7d4db64a40f6d`。这些默认域只提供表中字段的当前版本证据。仓库样本可以独立执行下述回归。
 
 ## 模块接入与验证
 
 `inspectAchievements({mapPath})` 要求明确的 `.gil` 路径。返回输入 SHA-256、样本中可读的编辑器标识、GIL `f1` 内嵌关卡身份、普通条目、总开关、极致名称和未知字段路径。缺域返回 `configuration: null`。描述、房间结算、极致序号和图片尚未定位，返回 `null`。报告等级为 `offline-gil`。外层容器种类必须为 2。
 
-`applyAchievements(args, workspace)` 接受 `achievementApplySchema` 校验过的声明式更新。它要求明确确认隔离副本，读回 GIL 内嵌身份以核对来源，核对源 SHA-256，且声明中的每个键都通过已有序号绑定。业务配置库持有映射和 `configVersion`，模块返回绑定在产物 SHA-256 上的后继映射。工具只支持 `CNRELWin7.1.0` 已有普通记录的名称和计数门槛实验更新。名称最多 20 个 UTF-16 码元、门槛 1 至 10 是当前离线试验边界，客户端实际值域仍待测。暂缺新序号分配、开关写入、描述、其它稀有度及极致配置的当前编辑器证据。
+`applyAchievements(args, workspace)` 接受 `achievementApplySchema` 校验过的声明式更新。它要求明确确认隔离副本，核对 GIL 内嵌关卡身份和源 SHA-256，且声明中的每个键都通过源 GIL 中的已有序号绑定。业务配置库持有映射和 `configVersion`，模块返回绑定在产物 SHA-256 上的后继映射。`CNRELWin7.1.0` 和 `CNRELWin7.2.0` 支持离线更新已有普通记录的名称和计数门槛。输出副本可以作为下一次增量更新的输入，须同时使用后继映射。名称最多 20 个 UTF-16 码元、门槛 1 至 10 是当前离线试验边界，客户端实际值域仍待测。
+
+空普通成就表里的序号绑定请求返回 `ACHIEVEMENT_BINDING_REQUIRED`，缺少成就域或编辑器版本未经验证时返回 `ACHIEVEMENT_LAYOUT_UNSUPPORTED`。新建、删除重建和平台序号分配仍待官方编辑器前后样本验证。总开关和极致名称可离线读取，其写入仍待逐项变更样本。房间结算开关、普通描述、其它稀有度、极致序号及图片的格式仍为 `unknown`。
 
 ```sh
 npm ci
 npm run build:core
 MILIASTRA_ALLOW_LIVE_WRITE=0 node --test tests/scene-achievements.test.mjs
+MILIASTRA_ALLOW_LIVE_WRITE=0 node --test tests/host/native-achievements.test.mjs tests/host/mcp-cli.test.mjs
 MILIASTRA_ALLOW_LIVE_WRITE=0 npm run test:core
 MILIASTRA_ALLOW_LIVE_WRITE=0 npm test
 MILIASTRA_ALLOW_LIVE_WRITE=0 npm run test:input-offline

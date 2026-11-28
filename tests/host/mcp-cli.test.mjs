@@ -119,6 +119,38 @@ test('relative Unicode paths with spaces and BOM work, with a separate JSON outp
   assert.deepEqual(fs.readFileSync(mapPath),original);
 });
 
+test('achievement CLI updates a CN 7.2 copy and reads back the bound native serial',()=>{
+  fs.mkdirSync(workspace,{recursive:true});
+  const source=path.join(workspace,'成就源存档.gil');
+  fs.copyFileSync(path.join(root,'tests/fixtures/editor-2026-11-18-terrain-sample.gil'),source);
+  const sourceSha256='c33a11a52a8cdc3878cf4ad89edfdfb6b1f2fd4a0ac502fda83308df9f3359b7';
+  const mapping={sourceSha256,levelIdentity:'1073742706',configVersion:'cli-1',serials:[{key:'test.achievement',serial:2}]};
+  const definitions=[{key:'test.achievement',name:'成就回读',threshold:8}];
+  const args={mapPath:source,testCopyConfirmed:true,mapping,definitions};
+  const written=call('scene_apply_achievements',args);
+  assert.equal(written.status,0,written.stdout||written.stderr);
+  const {result}=JSON.parse(written.stdout);
+  assert.deepEqual(result.changes,[{key:'test.achievement',serial:2,fields:['name','threshold']}]);
+
+  const readback=call('scene_inspect_achievements',{mapPath:result.mapPath});
+  assert.equal(readback.status,0,readback.stdout||readback.stderr);
+  const observed=JSON.parse(readback.stdout).result;
+  assert.equal(observed.levelIdentity,'1073742706');
+  assert.deepEqual(observed.configuration.ordinary[0],{
+    serial:2,name:'成就回读',rarity:'gold',rarityCode:1,threshold:8,description:null
+  });
+
+  const repeated=call('scene_apply_achievements',{...args,mapPath:result.mapPath,mapping:result.mapping});
+  assert.equal(repeated.status,0,repeated.stdout||repeated.stderr);
+  assert.deepEqual(JSON.parse(repeated.stdout).result.changes,[]);
+  const stale=call('scene_apply_achievements',{...args,mapPath:result.mapPath});
+  assert.equal(stale.status,1,stale.stdout||stale.stderr);
+  assert.equal(JSON.parse(stale.stdout).result.error.code,'ACHIEVEMENT_SOURCE_CHANGED');
+  const untouched=call('scene_inspect_achievements',{mapPath:source});
+  assert.equal(untouched.status,0,untouched.stdout||untouched.stderr);
+  assert.equal(JSON.parse(untouched.stdout).result.sourceSha256,sourceSha256);
+});
+
 test('a lost Core reply after a copy write requires readback and sends no duplicate write',()=>{
   const preload=path.join(directory,'lose-reply.mjs');
   const argsPath=path.join(directory,'change.json');

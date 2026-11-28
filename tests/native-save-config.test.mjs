@@ -6,6 +6,7 @@ import test from 'node:test';
 import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {inspectSaveConfig,validateSaveConfig} from '../src/scene/save-config.mjs';
+import {container,field,fields,replace,wrap} from '../src/scene/wire.mjs';
 import {nativeSaveConfigFixture} from './fixtures/native-save-config.mjs';
 
 const trainingMap=fileURLToPath(new URL('../knowledge/samples/gil/mhg6ak9g62oy_字典与结构体.gil',import.meta.url));
@@ -28,9 +29,70 @@ test('an official teaching GIL with a basic structure has no native structures o
   assert.deepEqual(result.structures,[]);
   assert.equal(result.structureStatus,'observed');
   assert.equal(result.templateStatus,'absent');
+  const domains=fields(container(fs.readFileSync(trainingMap))).filter(f=>f.id===31);
+  assert.deepEqual(result.evidence.saveLibrary,{status:domains.length?'observed':'absent',sections:domains.map(domain=>({
+    wireType:2,wireSha256:createHash('sha256').update(domain.raw).digest('hex'),fields:[],templateRecords:[],
+  }))});
   const check=validateSaveConfig({mapPath:trainingMap,expected:{structures:[],template:null}});
   assert.equal(check.status,'verified');
   assert.equal(check.capacity.status,'unknown');
+});
+
+test('opaque template records expose wire shapes and fingerprints for export comparisons',t=>{
+  const {mapPath,bytes}=fixture(t,{opaqueTemplate:true});
+  const root=container(bytes),section=fields(root).find(f=>f.id===31);
+  const [record]=fields(section.data);
+  const digest=raw=>createHash('sha256').update(raw).digest('hex');
+  const before=inspectSaveConfig({mapPath});
+  assert.deepEqual(before.evidence.saveLibrary,{status:'observed',sections:[{
+    wireType:2,wireSha256:digest(section.raw),
+    fields:[{number:1,wireType:2,count:1},{number:3,wireType:2,count:1}],
+    templateRecords:[{wireSha256:digest(record.raw),fields:[{number:90,wireType:2,count:1}]}],
+  }]});
+  const change=replace(section.data,1,2,field(90,2,Buffer.from('a single delta in another export')));
+  const changed=wrap(bytes,replace(root,31,2,change));
+  fs.writeFileSync(mapPath,changed);
+  const after=inspectSaveConfig({mapPath});
+  const beforeSection=before.evidence.saveLibrary.sections[0],afterSection=after.evidence.saveLibrary.sections[0];
+  assert.deepEqual(afterSection.fields,beforeSection.fields);
+  assert.deepEqual(afterSection.templateRecords[0].fields,beforeSection.templateRecords[0].fields);
+  assert.notEqual(afterSection.templateRecords[0].wireSha256,beforeSection.templateRecords[0].wireSha256);
+  assert.equal(after.templateStatus,'unknown');
+  assert.deepEqual(after.templates,[]);
+  assert.equal(after.enabledTemplateId,null);
+  assert.ok(!JSON.stringify(after).includes('a single delta'));
+  assert.deepEqual(fs.readFileSync(mapPath),changed);
+});
+
+test('an unreadable save-library section leaves independent structure evidence usable',t=>{
+  const {mapPath,bytes}=fixture(t);
+  const altered=wrap(bytes,replace(container(bytes),31,2,Buffer.from([0])));
+  fs.writeFileSync(mapPath,altered);
+  const result=validateSaveConfig({mapPath,expected:{structures:[expectedRow],template:null}});
+  assert.equal(result.structureStatus,'observed');
+  assert.equal(result.templateStatus,'unknown');
+  assert.equal(result.evidence.templateRecordCount,null);
+  assert.equal(result.evidence.saveLibrary.status,'unknown');
+  assert.equal(result.evidence.saveLibrary.sections[0].fields,null);
+  assert.equal(result.evidence.saveLibrary.sections[0].templateRecords,null);
+  assert.equal(result.checks.find(c=>c.path==='structures.TestRow.fields.schema.default').status,'verified');
+  assert.equal(result.checks.find(c=>c.path==='template').status,'unknown');
+  assert.ok(result.issues.some(issue=>issue.code==='UNSUPPORTED_SAVE_LIBRARY_LAYOUT'));
+  assert.deepEqual(fs.readFileSync(mapPath),altered);
+});
+
+test('validation checks dynamic structure and member IDs when supplied',t=>{
+  const {mapPath,bytes}=fixture(t);
+  const row={...expectedRow,internalId:13,fields:expectedRow.fields.map((member,i)=>({...member,memberId:i+1}))};
+  const checked=expected=>validateSaveConfig({mapPath,expected:{structures:[expected]}});
+  assert.equal(checked(row).status,'verified');
+  assert.equal(checked({...row,internalId:14}).checks.find(c=>c.path==='structures.TestRow.internalId').status,'mismatch');
+  const changed={...row,fields:row.fields.map((member,i)=>i?member:{...member,memberId:8})};
+  assert.equal(checked(changed).checks.find(c=>c.path==='structures.TestRow.fields.schema.memberId').status,'mismatch');
+  const duplicate={...row,fields:row.fields.map((member,i)=>i?member:{...member,memberId:2})};
+  assert.throws(()=>checked(duplicate),{code:'INVALID_SAVE_CONFIG'});
+  assert.throws(()=>checked({...row,internalId:0}),{code:'INVALID_SAVE_CONFIG'});
+  assert.deepEqual(fs.readFileSync(mapPath),bytes);
 });
 
 test('native structure readback exposes the wire ID, exact node references and decoded defaults',t=>{

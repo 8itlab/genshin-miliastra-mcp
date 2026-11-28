@@ -15,7 +15,7 @@ console.log(validateSaveConfig({mapPath,expected:{structures:[],template:null}})
 JS
 ```
 
-真实实验结构体到手后，可将 `expected` 替换为以下声明。名称列表按集合比较，结构体内成员按顺序比较。`structId` 只填写同一关卡已读回的真实配置 ID。当前仍可用这个声明定位缺失的模板或未知的列表上限。
+可将 `expected` 替换为以下声明。结构体名称按集合比较，成员按顺序比较。在核验增量版本时，为完整的成员列表填写旧版已读回的 `memberId`，并在对应结构体上填写旧版的 `structId` 和 `internalId`。新增成员的 `memberId` 可省略。三个 ID 均使用同一实验关卡的读回值。当前仍可用这个声明定位缺失的模板或未知的列表上限。
 
 ```json
 {
@@ -36,6 +36,7 @@ JS
 - `inspectSaveConfig` 核对 GIL 文件种类 `2`，读取地图标识、`f10.f6` 双镜像结构体、配置 ID、内部索引、成员 ID 和类型。默认值当前解码 GUID、整数、布尔值、浮点数、字符串和整数列表的已知载荷形态。其余类型或未识别值标作 `unknown`。整数列表可读回 `encodedDefaultLength`，平台 `innerLength` 仍待实测。
 - `libraryRegistered` 表示已观察布局中的 `f6` 库条目是否按配置 ID 注册。无该区或无法读取返回 `null`。`nodeReferences` 给出 `f10.f2` 中结构体 ID 同时匹配角色链接和有类型节点引脚的拼装、拆分和修改定义 ID。
 - 模板区没有模板记录时返回 `templateStatus: "absent"`。有 `f31.f1` 记录或未识别布局时返回 `"unknown"`。用 `evidence.templateRecordCount` 区分记录存在与缺少可解码字段。模板 ID、具体条目、启用状态和玩家变量待独立取证。
+- 对比同一实验关卡连续导出时，查看 `evidence.saveLibrary`。它记录根字段 `f31` 的有无，每个 `f31` 与 `f31.f1` 完整 wire 字段的 SHA-256，以及其直接子字段的编号、线型和次数。`fields: null` 表示对应载荷无法解析为 Protobuf 字段。遇到无法读取或重复的 `f31`，`templateRecordCount` 为 `null`，仍可核对独立可读的结构体证据。指纹变化只表明字节变化。
 - `validateSaveConfig` 逐项返回 `verified`、`mismatch` 或 `unknown`。每个声明的结构体还须有库注册和三个各自唯一的结构体节点定义。任何已知不符时总状态为 `mismatch`，其余无法核对的声明为 `unknown`。`verified` 只覆盖调用的 GIL 与声明。`evidence.fileSha256` 是读取时的文件哈希，`officialImport` 与 `persistence` 为 `unknown`。
 - 声明校验拒绝未知字段类型、重复结构体名称或 ID、重复成员名称、错误默认值及超过已声明内层长度的默认列表。采用公开的结构体成员数 `50`、模板结构体条目数 `100`、外层长 `200`。参考 [编辑项范围限制](https://act.mihoyo.com/ys/ugc/tutorial/detail/mh74ae9fsg8i)。
 
@@ -116,4 +117,4 @@ JS
 MILIASTRA_ALLOW_LIVE_WRITE=0 node --test tests/native-save-config.test.mjs
 ```
 
-覆盖官方负对照、独立合成正例、错误 GIL 种类、镜像/计数冲突、重复 ID、缺失注册与节点定义、错误节点引脚、不可解码节点、模板未知、声明违规及源文件字节保全。合成夹具只提供离线格式覆盖。
+覆盖官方负对照、独立合成正例、错误 GIL 种类、镜像/计数冲突、重复 ID、缺失注册与节点定义、错误节点引脚、不可解码节点、模板区指纹、未知模板布局、结构体与成员身份冲突、声明违规及源文件字节保全。合成夹具只提供离线格式覆盖。`npm run test:host` 包含同一声明在 MCP 和薄 CLI 上的读回比对。

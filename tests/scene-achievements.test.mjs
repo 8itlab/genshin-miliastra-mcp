@@ -11,6 +11,7 @@ import {container, field, fields, one, replace, wrap} from '../src/scene/wire.mj
 
 const sample = name => fileURLToPath(new URL(`../knowledge/samples/gil/${name}.gil`, import.meta.url));
 const editorSample = fileURLToPath(new URL('./fixtures/editor-2026-10-13-camera.gil', import.meta.url));
+const editorSample72 = fileURLToPath(new URL('./fixtures/editor-2026-11-18-terrain-sample.gil', import.meta.url));
 const signalSample = sample('mh3id60oxiqw_信号');
 const signalSha = '6334e0fdcefd9dc321f9e046e5a5689b44dc1e8f10b70cb0fd918168886a443b';
 
@@ -84,7 +85,7 @@ function updateArgs(mapPath = editorSample, overrides = {}) {
     testCopyConfirmed: true,
     mapping: {
       sourceSha256: state.sourceSha256,
-      levelIdentity: '1073742446',
+      levelIdentity: state.levelIdentity,
       configVersion: 'probe-v1',
       serials: [{key: 'probe.first', serial: 2}],
     },
@@ -117,6 +118,61 @@ test('writes a verified copy of a real editor save and keeps the native serial a
   assert.deepEqual(repeated.changes, []);
   assert.equal(repeated.outputSha256, result.outputSha256);
   assert.deepEqual(fs.readFileSync(repeated.mapPath), output);
+});
+
+test('updates an existing CN 7.2 achievement and preserves the level and unrelated data', t => {
+  const workspace = temporaryDirectory(t);
+  const original = fs.readFileSync(editorSample72);
+  const args = updateArgs(editorSample72);
+  const first = applyAchievements(args, workspace);
+  assert.equal(first.sourceSha256, 'c33a11a52a8cdc3878cf4ad89edfdfb6b1f2fd4a0ac502fda83308df9f3359b7');
+  assert.equal(first.mapping.levelIdentity, '1073742706');
+  assert.deepEqual(first.changes, [{key: 'probe.first', serial: 2, fields: ['name', 'threshold']}]);
+
+  const result = applyAchievements({...args, mapPath: first.mapPath, mapping: first.mapping,
+    definitions: [{key: 'probe.first', threshold: 5}]}, workspace);
+  assert.deepEqual(result.changes, [{key: 'probe.first', serial: 2, fields: ['threshold']}]);
+  const observed = inspectAchievements({mapPath: result.mapPath});
+  assert.equal(observed.editorVersion, 'CNRELWin7.2.0');
+  assert.equal(observed.levelIdentity, '1073742706');
+  assert.deepEqual(observed.configuration, {
+    enabled: true,
+    allowRoomSettlement: null,
+    ordinary: [{serial: 2, name: 'EXP 成就验证', rarity: 'gold', rarityCode: 1, threshold: 5, description: null}],
+    ultimate: {name: '默认极致成就', serial: null, icon: null},
+  });
+
+  const output = fs.readFileSync(result.mapPath);
+  const beforeRoot = container(original);
+  const afterRoot = container(output);
+  const beforePeripheral = one(beforeRoot, 25);
+  const afterPeripheral = one(afterRoot, 25);
+  const beforeDomain = one(beforePeripheral, 3);
+  const afterDomain = one(afterPeripheral, 3);
+  const rawWithout = (message, ...ids) => fields(message).filter(part => !ids.includes(part.id)).map(part => part.raw);
+  assert.deepEqual(rawWithout(afterRoot, 25), rawWithout(beforeRoot, 25));
+  assert.deepEqual(rawWithout(afterPeripheral, 3), rawWithout(beforePeripheral, 3));
+  assert.deepEqual(rawWithout(afterDomain, 4), rawWithout(beforeDomain, 4));
+  assert.deepEqual(rawWithout(one(afterDomain, 4), 2, 6), rawWithout(one(beforeDomain, 4), 2, 6));
+  assert.deepEqual(fs.readFileSync(editorSample72), original);
+
+  const repeated = applyAchievements({...args, mapPath: result.mapPath, mapping: result.mapping,
+    definitions: [{key: 'probe.first', threshold: 5}]}, workspace);
+  assert.deepEqual(repeated.changes, []);
+  assert.equal(repeated.outputSha256, result.outputSha256);
+});
+
+test('refuses to allocate an ordinary achievement serial in an empty CN 7.2 domain', t => {
+  const source = fs.readFileSync(editorSample72);
+  const payload = container(source);
+  const peripheral = one(payload, 25);
+  const empty = Buffer.concat(fields(one(peripheral, 3)).filter(part => part.id !== 4).map(part => part.raw));
+  const file = path.join(temporaryDirectory(t), 'empty.gil');
+  fs.writeFileSync(file, wrap(source, replace(payload, 25, 2, replace(peripheral, 3, 2, empty))));
+  assert.deepEqual(inspectAchievements({mapPath: file}).configuration.ordinary, []);
+  const workspace = temporaryDirectory(t);
+  assert.throws(() => applyAchievements(updateArgs(file), workspace), {code: 'ACHIEVEMENT_BINDING_REQUIRED'});
+  assert.deepEqual(fs.readdirSync(workspace), []);
 });
 
 test('updates more than one mapped record without touching opaque achievement or surrounding fields', t => {

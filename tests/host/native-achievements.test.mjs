@@ -10,7 +10,7 @@ import {ROOT} from '../../src/core.mjs';
 
 const fixture = path.join(ROOT, 'knowledge/samples/gil/mh3id60oxiqw_信号.gil');
 const expectedSha256 = '6334e0fdcefd9dc321f9e046e5a5689b44dc1e8f10b70cb0fd918168886a443b';
-const editorFixture = path.join(ROOT, 'tests/fixtures/editor-2026-10-13-camera.gil');
+const editorFixture = path.join(ROOT, 'tests/fixtures/editor-2026-11-18-terrain-sample.gil');
 const sha256 = file => createHash('sha256').update(readFileSync(file)).digest('hex');
 
 async function withClient(run) {
@@ -52,16 +52,16 @@ test('MCP inspects observed achievement configuration and guards input paths', (
   assert.equal(sha256(mapPath), expectedSha256);
 }));
 
-test('MCP updates an existing achievement in a fresh GIL copy with live write disabled', () => withClient(async (client, workspace) => {
+test('MCP updates an existing CN 7.2 achievement in a fresh GIL copy with live write disabled', () => withClient(async (client, workspace) => {
   const mapPath = path.join(workspace, 'editor-achievement-copy.gil');
   copyFileSync(editorFixture, mapPath);
-  const sourceSha256 = '855599eaa07fda762d5ff34667f3a1de1f7308be6209bc5d125ce3ad36c64a5e';
+  const sourceSha256 = 'c33a11a52a8cdc3878cf4ad89edfdfb6b1f2fd4a0ac502fda83308df9f3359b7';
   const name = 'scene_apply_achievements';
   const tool = (await client.listTools()).tools.find(tool => tool.name === name);
   assert.equal(tool?.annotations?.readOnlyHint, false);
   const args = {
     mapPath, testCopyConfirmed: true, outputName: 'updated-achievement',
-    mapping: {sourceSha256, levelIdentity: '1073742446', configVersion: '1', serials: [{key: 'example', serial: 2}]},
+    mapping: {sourceSha256, levelIdentity: '1073742706', configVersion: '1', serials: [{key: 'example', serial: 2}]},
     definitions: [{key: 'example', name: 'Updated achievement', threshold: 9}],
   };
   const response = await client.callTool({name, arguments: args});
@@ -75,6 +75,8 @@ test('MCP updates an existing achievement in a fresh GIL copy with live write di
   assert.equal(updated.verification.status, 'static-readback-verified');
   assert.equal(updated.verification.runtime, 'unknown');
   const readback = await client.callTool({name: 'scene_inspect_achievements', arguments: {mapPath: updated.mapPath}});
+  assert.equal(readback.structuredContent.levelIdentity, '1073742706');
+  assert.equal(readback.structuredContent.editorVersion, 'CNRELWin7.2.0');
   const observed = readback.structuredContent.configuration.ordinary.find(entry => entry.serial === 2);
   assert.equal(observed.name, 'Updated achievement');
   assert.equal(observed.threshold, 9);
