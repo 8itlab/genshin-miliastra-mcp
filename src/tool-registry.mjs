@@ -9,6 +9,7 @@ import { blockCatalog, buildSceneBlocks, startSceneImport, searchSceneAssets, sc
 import { launchRunner } from './playtest.mjs';
 import { effectCatalog, soundCatalog, musicCatalog, creatureAnimations } from './scene/media.mjs';
 import { searchKnowledge, readKnowledge } from './knowledge.mjs';
+import { achievementApplySchema } from './scene/achievements.mjs';
 import { imageCatalog } from './scene/images.mjs';
 import { listSceneEntities, removeEntities, listCameras, setCamera, listPrefabs, addPrefab, updatePrefab, addShapePrefab, previewShapes, listRespawnPoints, addRespawnPoint, setPlayerCount, setRevive, listFactions, setFactionHostility, getLevelSettings, setLevelSettings, addGraph, addCreatureSkill, listCreatureSkills, setCreatureLogic, addComponents, listComponents, addProgressBar, addTextBox, addImage, listInterface, addUnitStatus, listUnitStatuses, addEnvironment, listEnvironments, addLight, listClasses, setClass, addSignal, addCardSelector, SIGNAL_PARAMETER_TYPES, signalDeclarationFaults, listSignals, addGlobalTimer, listGlobalTimers, addTimerDisplay, listPresetPoints, addPresetPoint, setSpawn, addCurrency, listCurrencies, addSkill, listSkills, addItem, addShop, listItems, addButton } from './scene-save.mjs';
 import { setClientScript, listClientScripts, addClientUi, addClientTemplate, removeClient, checkClientScripts, getClientUi, CLIENT_SCRIPT_TYPES, CLIENT_FILL_SHAPES } from './scene-save.mjs';
@@ -43,6 +44,10 @@ export function toolRegistry(service) {
 register('get_capabilities','Discover supported operations, limitations, version, configured paths and recommended workflow.',{},()=>service.capabilities(),true);
 register('list_maps','List the saves in the game\'s save list, newest first: the name the creator sees, id, path, size and when it was last written. Excludes temporary and downloaded runtime maps. Every import (editor_open_map, playtest_start with a mapPath) adds a save named after the imported file.',{},()=>service.listMaps(),true);
 register('inspect_map','Read GIL header and actual node graph IDs, names, types and counts (nodeCount, and editorCount: the size the editor counts against its limit of 3000).',{mapPath:z.string()},a=>service.inspectMap(a),true);
+register('scene_inspect_achievements','Read observed achievement definitions and native serials from a GIL. Configuration may be absent or contain unknown fields. Reports file evidence only.',
+  {mapPath:z.string().min(1)},a=>service.inspectAchievements(a),true);
+register('scene_apply_achievements','Update existing ordinary achievement names or thresholds in an isolated CNRELWin7.1.0 test GIL. Requires the observed source hash, level identity and native serial bindings. Produces a workspace copy with static readback.',
+  achievementApplySchema.shape,a=>service.applyAchievements(a));
 register('create_project','Copy a saved map into an isolated project; preserve original. Target graph may be absent until editor setup is completed.',{projectId,mapPath:z.string(),targetGraphId:graphId.optional()},a=>service.createProject(a));
 register('get_project','Read current source, configured target and working map summary.',{projectId},a=>service.getProject(a),true);
 register('update_logic','Replace src/main.ts with Genshin-TS code. Only one graph per project in this MVP. Imports use genshin-ts/runtime/core without .js.',{projectId,code:z.string().min(1).max(200000),targetGraphId:graphId.optional()},a=>service.updateLogic(a));
