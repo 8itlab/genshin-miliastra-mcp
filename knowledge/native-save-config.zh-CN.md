@@ -254,6 +254,27 @@ MILIASTRA_ALLOW_LIVE_WRITE=0 node scripts/dev/mcp_cli.mjs call scene_create_nati
 
 成功时 `mapPath` 指向本次在工作区发布的唯一候选副本。回执含三个输入和输出的 SHA-256、模板和结构身份、已挂载的玩家图 ID 及图哈希。读取见证、组装、类型检查、编译或读回失败时均不发布候选。三个输入文件保留原字节。`verification` 记录静态读回，官方导入、运行及跨局持久性均为 `unknown`。若 `capacity` 匹配已有观测配置，可通过其 `evidence.sourceSha256` 追溯原观测 GIL。候选本身的官方占用需另行实测。
 
+## 在原生存档图中绑定普通成就
+
+`scene_build_native_save_graph` 和 `scene_create_native_save` 都可接收顶层 `achievementBindings`，在同一玩家图中编译原生读写节点和已有普通成就的查询、设置或增量计数节点。先用 `scene_inspect_achievements` 读取目标的普通成就序号、`sourceSha256` 和关卡 ID。也可从该目标的 `scene_apply_achievements` 后继映射取值。应用成就配置后，使用相应的副本路径。
+
+```json
+{
+  "achievementBindings": {
+    "sourceSha256": "<原始目标 GIL 的 SHA-256>",
+    "levelIdentity": "1073742706",
+    "configVersion": "native-probe-v1",
+    "serials": [{"key": "native.probe.achievement", "serial": 2}]
+  }
+}
+```
+
+分步构建时，映射的 SHA-256 对应 `mapPath` 的当前空图槽副本。一键创建时，它对应请求的 `target`。一键创建在内部核对原始目标和编译阶段的关卡 ID 与完整成就根字段字节，再将通过核对的映射用到新挂载的图。不同关卡的存档见证只提供原生存档节点与注册证据，已有普通序号取自目标。
+
+源码在实际服务器事件回调内直接传入 `achievementSerial('native.probe.achievement')` 作为 `queryIfAchievementIsCompleted`、`setAchievementProgressTally` 或 `changeAchievementProgressTally` 的第二个参数。声明实际使用的键。一键创建仍使用前一节的图 ID 和名称保留标识符。完整成就配置保留原字节。映射过期、关卡身份不符、业务键未知、序号缺失或成就引脚读回不符时，工具拒绝发布候选。
+
+成功回执中的 `achievementBindings.sourceSha256` 对应产物。`achievementBindingVerification` 含输入和输出哈希、实际节点及其序号，一键创建另报告内部图槽输入的 `stagedSourceSha256`。官方导入、运行、成就状态和跨局持久性仍需实测。省略 `achievementBindings` 时沿用原生构建的既有请求和回执。
+
 ## 回归
 
 ```sh

@@ -211,13 +211,21 @@ function prepareGraph(graph, byKey, used) {
   }
 }
 
-export function prepareAchievementGraphBindings({mapPath, mapBytes, mapping, graphs}) {
+function validatedSource({mapPath, mapBytes, mapping}) {
   const parsed = achievementGraphBindingsSchema.safeParse(mapping);
   if (!parsed.success) {
     fail('INVALID_ARGUMENT', 'Invalid achievement graph bindings.', {issues: parsed.error.issues});
   }
-  const {sourceSha256, levelIdentity, configVersion} = parsed.data;
-  const byKey = registeredBindings(mapPath, mapBytes, parsed.data);
+  return {mapping: parsed.data, byKey: registeredBindings(mapPath, mapBytes, parsed.data)};
+}
+
+export function validateAchievementGraphBindingsSource(source) {
+  return validatedSource(source).mapping;
+}
+
+export function prepareAchievementGraphBindings({mapPath, mapBytes, mapping, graphs}) {
+  const {mapping: validated, byKey} = validatedSource({mapPath, mapBytes, mapping});
+  const {sourceSha256, levelIdentity, configVersion} = validated;
   const graphIds = new Set();
   for (const {graphId} of graphs) {
     if (graphIds.has(graphId)) {
@@ -232,7 +240,7 @@ export function prepareAchievementGraphBindings({mapPath, mapBytes, mapping, gra
     fail('ACHIEVEMENT_BINDING_UNUSED_KEY', 'Every mapped achievement business key must be used in the submitted graphs.',
       {keys: unused});
   }
-  return {graphs: prepared, sourceSha256, levelIdentity, configVersion};
+  return {graphs: prepared, sourceSha256, levelIdentity, configVersion, mapping: validated};
 }
 
 const ordinalCoordinate = coordinate => coordinate?.kind === 3 && coordinate.index === 1;

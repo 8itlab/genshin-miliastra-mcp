@@ -5,6 +5,7 @@ import ts from 'typescript';
 import {z} from 'zod';
 import {fail,sha} from '../adapter.mjs';
 import {addButton,addGraph,listInterface} from '../scene-save.mjs';
+import {achievementGraphBindingsSchema,validateAchievementGraphBindingsSource,verifyAchievementGraphBindings} from './achievement-graph-bindings.mjs';
 import {graphSlot,playerTemplateOf,readLevel} from './native-save-graph.mjs';
 import {copyNativeSaveRegistration,copyNativeSaveRegistrationSchema} from './native-save-registration.mjs';
 import {inspectSaveConfigBytes} from './save-config.mjs';
@@ -20,6 +21,7 @@ export const createNativeSaveSchema=z.object({
   member:z.string().min(1).max(200),
   playerGraph:z.object({name:z.string().regex(/^[A-Za-z0-9_]{1,60}$/),code:z.string().min(1).max(200000)}).strict(),
   button:z.object({name:z.string().min(1).max(30),key:z.number().int().min(1).max(60),position:coordinates.optional()}).strict().optional(),
+  achievementBindings:achievementGraphBindingsSchema.optional(),
   testCopyConfirmed,outputName,
 }).strict();
 
@@ -145,6 +147,37 @@ function recheckPublicationInputs(request,inputs,resolvePath,output){
   }
 }
 
+function rebaseAchievementBindings(mapping,original,stageBytes,stagedSourceSha256){
+  const stage=readLevel(stageBytes);
+  const achievement=payload=>rawFields(fields(payload).filter(part=>part.id===25));
+  // The caller pins the original. Registration and mounting may change the
+  // revision, so carry bindings forward only across an unchanged achievement domain.
+  readback(stage.levelIdentity===original.levelIdentity&&
+    isDeepStrictEqual(achievement(stage.payload),achievement(original.payload)),
+  'The staged target changed the level identity or raw achievement domain.');
+  return {...mapping,sourceSha256:stagedSourceSha256};
+}
+
+function verifyComposedAchievementBindings(mapping,built,bytes,graphId,stagedSourceSha256){
+  const {achievementBindingVerification:evidence,compiledCodeSha256,outputSha256}=built;
+  const expected={...mapping,sourceSha256:outputSha256};
+  readback(isDeepStrictEqual(built.achievementBindings,expected)&&
+    evidence?.status==='static-readback-verified'&&evidence.sourceSha256===stagedSourceSha256&&
+    evidence.outputSha256===outputSha256&&evidence.officialImport==='unknown'&&evidence.runtime==='unknown'&&
+    Array.isArray(evidence.graphs)&&evidence.graphs.length===1&&evidence.graphs[0].graphId===graphId&&
+    /^[a-f0-9]{64}$/.test(compiledCodeSha256??''),
+  'The compiled achievement binding receipt differs from the staged request.');
+  const declared=new Map(mapping.serials.map(({key,serial})=>[key,serial]));
+  const {bindings}=evidence.graphs[0];
+  readback(Array.isArray(bindings)&&bindings.every(({key,serial})=>declared.get(key)===serial)&&
+    new Set(bindings.map(({key})=>key)).size===declared.size,'The compiled graph bindings differ from the original mapping.');
+  const graphBytes=graphSlot(readLevel(bytes).payload,graphId).bytes;
+  const verified=verifyAchievementGraphBindings({graphBytes,graphId,bindings});
+  readback(isDeepStrictEqual(verified,evidence.graphs[0]),'The candidate achievement pins differ from the compiled receipt.');
+  return {achievementBindings:expected,compiledCodeSha256,
+    achievementBindingVerification:{...evidence,sourceSha256:mapping.sourceSha256,stagedSourceSha256,graphs:[verified]}};
+}
+
 export async function createNativeSave(args,{workspace,resolvePath,buildGraph}){
   const parsed=createNativeSaveSchema.safeParse(args);
   if(!parsed.success)fail('INVALID_ARGUMENT','Invalid native save creation arguments.',{issues:parsed.error.issues});
@@ -152,11 +185,15 @@ export async function createNativeSave(args,{workspace,resolvePath,buildGraph}){
   let stage='input';
   try{
     const inputs=Object.fromEntries(Object.keys(stableStages).map(role=>[role,pinnedInput(request[role],role,resolvePath)]));
+    stage='achievement-bindings';
+    const mapping=request.achievementBindings&&validateAchievementGraphBindingsSource({
+      mapPath:inputs.target.file,mapBytes:inputs.target.bytes,mapping:request.achievementBindings,
+    });
     stage='graph-source';
     const withGraphIdentity=graphSourcePlan(request.playerGraph.code);
     workspace=assertIsolatedSaveWorkspace(workspace);
     const scratch=fs.mkdtempSync(path.join(workspace,'.native-save-create-'));
-    let bytes,summary,built,mounted,button;
+    let bytes,summary,built,mounted,button,achievementReceipt;
     try{
       const staged=Object.fromEntries(Object.entries(stableStages).map(([role,filename])=>{
         const mapPath=path.join(scratch,filename);
@@ -177,16 +214,21 @@ export async function createNativeSave(args,{workspace,resolvePath,buildGraph}){
       stage='player-mount';
       mounted=addGraph({mapPath,name:request.playerGraph.name,attachToPrefab:'player',outputName:'mounted'},scratch);
       const stageBytes=fs.readFileSync(mounted.mapPath);
+      const stagedSourceSha256=sha(stageBytes);
+      stage='achievement-bindings';
+      const stagedAchievementBindings=mapping&&rebaseAchievementBindings(mapping,inputs.target,stageBytes,stagedSourceSha256);
       stage='graph-build';
       const {levelIdentity}=request.target,{templateId,structId}=request.donor;
-      built=await buildGraph(scratch,{mapPath:mounted.mapPath,sourceSha256:sha(stageBytes),levelIdentity,
+      built=await buildGraph(scratch,{mapPath:mounted.mapPath,sourceSha256:stagedSourceSha256,levelIdentity,
         witnessMapPath:staged.witness.mapPath,witnessSha256:staged.witness.sourceSha256,witnessGraphId:request.witness.graphId,
         ...(request.witness.levelIdentity===levelIdentity?{}:{witnessLevelIdentity:request.witness.levelIdentity}),
         graphId:mounted.graphId,binding:{templateId,structId,member:request.member},
+        ...(stagedAchievementBindings?{achievementBindings:stagedAchievementBindings}:{}),
         code:withGraphIdentity(mounted),protocol:'native-save-v1',testCopyConfirmed:true,outputName:'lowered'});
       stage='readback';
       bytes=fs.readFileSync(built.mapPath);
       summary=checkCandidate(bytes,inputs.target,stageBytes,registration,mounted,built,button);
+      if(mapping)achievementReceipt=verifyComposedAchievementBindings(mapping,built,bytes,mounted.graphId,stagedSourceSha256);
       if(button){
         const controls=listInterface({mapPath:built.mapPath}).layouts.flatMap(layout=>layout.controls);
         readback(controls.filter(control=>control.id===button.controlId&&control.kind==='button'&&control.name===button.name).length===1,
@@ -207,6 +249,7 @@ export async function createNativeSave(args,{workspace,resolvePath,buildGraph}){
         readback(sha(staged)===outputSha256,'The staged candidate differs from the verified GIL.');
         return {mapPath,sourceSha256,donorSha256,witnessSha256,outputSha256,levelIdentity,graphId,graphName,graphSha256,witnessGraphId,
           witnessLevelIdentity:request.witness.levelIdentity,graph,playerTemplateId,templateId,structId,member,codeSha256,...summary,
+          ...achievementReceipt,
           ...(button?{button}:{}),verification:{status:'static-readback-verified',officialImport:'unknown',runtime:'unknown',persistence:'unknown'}};
       }});
   }catch(error){

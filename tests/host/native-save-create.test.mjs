@@ -5,6 +5,8 @@ import path from 'node:path';
 import test from 'node:test';
 import {sha} from '../../src/adapter.mjs';
 import {Service} from '../../src/core.mjs';
+import {inspectAchievementBytes} from '../../src/scene/achievements.mjs';
+import {container, field, one, replace, wrap} from '../../src/scene/wire.mjs';
 import {invokeTool, toolRegistry} from '../../src/tool-registry.mjs';
 import {crossLevelSaveBuild, ids} from '../fixtures/native-save-build.mjs';
 import {
@@ -103,4 +105,62 @@ test('the direct service checks copy confirmation and the MCP call cannot replac
   assert.deepEqual(candidateFiles(), initial);
   assert.deepEqual(scratchEntries(), []);
   assert.equal(sha(fs.readFileSync(target.mapPath)), target.sourceSha256);
+});
+
+function withAchievementBindings(args) {
+  const achievementBindings = {sourceSha256: args.target.sourceSha256, levelIdentity: args.target.levelIdentity,
+    configVersion: 'probe-v1', serials: [{key: 'probe.first', serial: 2}]};
+  const playerGraph = {...args.playerGraph, code: `import {g} from 'genshin-ts/runtime/core';
+g.server({id: __MCP_GRAPH_ID__, name: __MCP_GRAPH_NAME__}).on('whenEntityIsCreated', (event, f) => {
+  f.setAchievementProgressTally(event.eventSourceEntity, achievementSerial('probe.first'), 1n);
+});`};
+  return {...args, playerGraph, achievementBindings};
+}
+
+test('MCP native create anchors ordinary achievement bindings to the original target and rejects invalid mappings', async t => {
+  const {args, tool, candidateFiles, scratchEntries} = setup(t);
+  const request = withAchievementBindings(args);
+  const {achievementBindings} = request;
+  assert.deepEqual(tool.schema.parse(request), request);
+  assert.equal(tool.schema.safeParse({...request, achievementBindings: {...achievementBindings, unchecked: true}}).success, false);
+  const initial = candidateFiles();
+  for (const [bindings, error] of [
+    [{...achievementBindings, sourceSha256: args.donor.sourceSha256}, 'ACHIEVEMENT_SOURCE_CHANGED'],
+    [{...achievementBindings, levelIdentity: args.witness.levelIdentity}, 'ACHIEVEMENT_LEVEL_MISMATCH'],
+    [{...achievementBindings, serials: [{key: 'probe.other', serial: 2}]}, 'ACHIEVEMENT_BINDING_UNKNOWN_KEY'],
+    [{...achievementBindings, serials: [{key: 'probe.first', serial: 917}]}, 'ACHIEVEMENT_BINDING_UNREGISTERED_SERIAL'],
+  ]) {
+    const response = await invokeTool(tool, {...request, achievementBindings: bindings});
+    assert.equal(response.structuredContent.error.code, error);
+    assert.equal(response.structuredContent.error.details.compositionStage,
+      error === 'ACHIEVEMENT_BINDING_UNKNOWN_KEY' ? 'graph-build' : 'achievement-bindings');
+    assert.deepEqual(candidateFiles(), initial);
+    assert.deepEqual(scratchEntries(), []);
+  }
+  for (const {mapPath, sourceSha256} of [args.target, args.donor, args.witness]) assert.equal(sha(fs.readFileSync(mapPath)), sourceSha256);
+});
+
+test('MCP native create rejects a changed staged achievement domain even when the ordinary serials still decode', async t => {
+  const {args, tool, candidateFiles, scratchEntries} = setup(t);
+  const initial = candidateFiles();
+  const write = fs.writeFileSync;
+  const workspace = path.dirname(args.target.mapPath);
+  let changedStage = false;
+  t.mock.method(fs, 'writeFileSync', (filename, bytes, options) => {
+    if (typeof filename === 'string' && filename.startsWith(workspace + path.sep) && path.basename(filename) === 'mounted.gil') {
+      const payload = container(bytes);
+      const updated = Buffer.concat([one(payload, 25), field(777, 0, 1)]);
+      const modified = wrap(bytes, replace(payload, 25, 2, updated));
+      assert.deepEqual(inspectAchievementBytes(filename, modified).configuration, inspectAchievementBytes(filename, bytes).configuration);
+      changedStage = true;
+      return write(filename, modified, options);
+    }
+    return write(filename, bytes, options);
+  });
+  const response = await invokeTool(tool, withAchievementBindings(args));
+  assert.equal(changedStage, true);
+  assert.equal(response.structuredContent.error.code, 'NATIVE_SAVE_CREATE_READBACK_MISMATCH');
+  assert.equal(response.structuredContent.error.details.compositionStage, 'achievement-bindings');
+  assert.deepEqual(candidateFiles(), initial);
+  assert.deepEqual(scratchEntries(), []);
 });

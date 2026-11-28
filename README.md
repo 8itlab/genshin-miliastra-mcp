@@ -177,8 +177,8 @@ AI 做出来的东西写在存档的副本里；试玩时工具把副本导入�
 | `scene_inspect_save_config` / `scene_validate_save_config` | 只读检查局内存档注册和结构限制，配置精确匹配归档时附官方面板历史读数。[容量证据](knowledge/native-save-config.zh-CN.md#已归档的面板容量读数) |
 | `scene_compare_native_save_upgrade` | 只读对比同一关卡两份固定 SHA-256 的 GIL，逐项报告局内存档配置变化及官方指南明确的风险或受支持增量。[局内存档升级对比](knowledge/native-save-config.zh-CN.md#局内存档升级对比) |
 | `scene_copy_native_save_registration` | 从真实见证复制已启用的单槽、单整数原生存档注册到兼容的国服 7.2 实验副本，静态读回模板、结构及节点注册 |
-| `scene_build_native_save_graph` | 用 Genshin-TS 构建原生玩家存档图。可显式固定另一关卡的官方见证，核对匹配注册后写入目标玩家空图槽。[调用与读回](knowledge/native-save-config.zh-CN.md#从-typescript-构建原生玩家存档图) |
-| `scene_create_native_save` | 在未配置原生存档的兼容国服 7.2 副本上，串联已见证的单整数存档注册、玩家图分配和 TypeScript 编译，可选添加按钮。完成静态读回后输出一个候选。[调用与读回](knowledge/native-save-config.zh-CN.md#从未注册副本构建原生存档) |
+| `scene_build_native_save_graph` | 用 Genshin-TS 构建原生玩家存档图，可同时绑定目标中的已有普通成就。核对目标玩家空图槽与固定版本的官方见证。[调用与读回](knowledge/native-save-config.zh-CN.md#从-typescript-构建原生玩家存档图) |
+| `scene_create_native_save` | 在未配置原生存档的兼容国服 7.2 副本上，串联已见证的单整数存档注册、玩家图分配和编译，可选添加按钮或绑定已有普通成就。完成静态读回后输出一个候选。[调用与读回](knowledge/native-save-config.zh-CN.md#从未注册副本构建原生存档) |
 | `scene_copy_issued_achievements` | 核对调用方提供的同关卡国服 7.2 GIL 证据对，再将其中新增的普通成就原始记录复制到同关卡的隔离副本，返回静态读回 |
 | `write_graphs.achievementBindings` | 可选地用业务键绑定已有普通成就。核对 GIL 哈希和关卡身份，整个图批次通过后才写出副本。[成就节点绑定](knowledge/notes/achievement-configuration.zh-CN.md#在节点图中绑定普通成就) |
 | `scene_batch` | 一次调用里依次做一串 `scene_*` 改动，每一步用上一步返回的存档，后面的步骤能引用前面返回的编号；哪一步失败就停在哪一步并说明原因 |

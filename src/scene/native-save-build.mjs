@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import {isDeepStrictEqual} from 'node:util';
 import {z} from 'zod';
 import {fail, inspectBytes, sha} from '../adapter.mjs';
+import {achievementGraphBindingsSchema, validateAchievementGraphBindingsSource, verifyAchievementGraphBindings} from './achievement-graph-bindings.mjs';
 import {crossLevelTemplates, verifyCrossLevelContext, verifyCrossLevelRoles, verifyEmittedWitnessReferences} from './native-save-cross-level.mjs';
 import {graphSlot, playerTemplateOf, readLevel, verifyNativeContext} from './native-save-graph.mjs';
 import {inspectSaveConfigBytes} from './save-config.mjs';
@@ -12,11 +13,18 @@ export const nativeSaveBuildMarkers = Object.freeze({read: '__MCP_NATIVE_SAVE_RE
 const id = z.number().int().min(1).max(0xffffffff);
 const checksum = z.string().regex(/^[a-f0-9]{64}$/);
 const levelId = z.string().regex(/^[1-9]\d*$/);
+const achievementPlanSchema = z.object({
+  mapping: achievementGraphBindingsSchema,
+  bindings: z.array(achievementGraphBindingsSchema.shape.serials.element.extend({
+    nodeId: z.union([z.literal(644), z.literal(645), z.literal(646)]),
+  })).min(1),
+}).strict();
 const input = z.object({
   mapPath: z.string().min(1), witnessMapPath: z.string().min(1), sourceSha256: checksum, witnessSha256: checksum,
   levelIdentity: levelId, witnessLevelIdentity: levelId.optional(), graphId: id, witnessGraphId: id,
   binding: z.object({templateId: id, structId: id, member: z.string().min(1).max(200)}).strict(),
   compiledGia: z.instanceof(Buffer), compiledIr: z.instanceof(Buffer),
+  achievementPlan: achievementPlanSchema.optional(),
   outputName: z.string().regex(/^[A-Za-z0-9_-]{1,60}$/).optional(),
 }).strict();
 const empty = Buffer.alloc(0);
@@ -421,6 +429,18 @@ export function buildNativeSaveGraph(args, workspace) {
   if (context.crossLevel) {
     verify('WITNESS_WIRING', () => verifyCrossLevelWiring(context.witnessSlot.bytes, profile));
   }
+  const achievementPlan = options.achievementPlan;
+  let stockAchievements;
+  if (achievementPlan) {
+    const {mapping, bindings} = achievementPlan;
+    validateAchievementGraphBindingsSource({mapPath, mapBytes: targetBytes, mapping});
+    const serials = new Map(mapping.serials.map(({key, serial}) => [key, serial]));
+    if (bindings.some(({key, serial}) => serials.get(key) !== serial) ||
+        new Set(bindings.map(({key}) => key)).size !== serials.size) {
+      fail('ACHIEVEMENT_BINDING_COMPILED_MISMATCH', 'The compilation plan differs from the pinned achievement mapping.', {graphId});
+    }
+    stockAchievements = verifyAchievementGraphBindings({gia: options.compiledGia, graphId, bindings});
+  }
   const program = verify('INVALID_STOCK', () => stockProgram(options.compiledGia, options.compiledIr, context.targetSlot, graphId));
   verify('UNGUARDED_READ', () => verifyIndexGuard(program));
   const replacement = verify('INVALID_STOCK', () => lower(program, profile));
@@ -442,14 +462,28 @@ export function buildNativeSaveGraph(args, workspace) {
       if (fs.existsSync(output) && [mapPath, witnessMapPath].some(file => fs.realpathSync.native(file) === fs.realpathSync.native(output))) {
         fail('NATIVE_SAVE_BUILD_OUTPUT_CONFLICT', 'The output must be separate from both inputs.');
       }
-      return verify('READBACK_MISMATCH', () => {
+      const {readback, slot} = verify('READBACK_MISMATCH', () => {
         const readback = readLevel(staged), slot = graphSlot(readback.payload, graphId);
         checked(sha(staged) === outputSha256 && readback.levelIdentity === levelIdentity &&
           slot.bytes.equals(replacement) && slot.withGraph(empty).equals(rest), 'The staged GIL differs from the compiled graph or target context.');
-        return {mapPath: output, outputSha256, sourceSha256, witnessSha256, levelIdentity, graphId, witnessGraphId, graphSha256,
-          ...(context.crossLevel ? {witnessLevelIdentity} : {}),
-          graph, ...binding.anchor, member: options.binding.member,
-          verification: {status: 'static-readback-verified', officialImport: 'unknown', runtime: 'unknown', persistence: 'unknown'}};
+        return {readback, slot};
       });
+      let achievementReceipt;
+      if (achievementPlan) {
+        const {bindings, mapping} = achievementPlan;
+        const actual = verifyAchievementGraphBindings({graphBytes: slot.bytes, graphId, bindings});
+        if (!isDeepStrictEqual(actual, stockAchievements) || !one(readback.payload, 25).equals(one(context.target.payload, 25))) {
+          fail('NATIVE_SAVE_BUILD_READBACK_MISMATCH', 'The written GIL changed the verified achievement pins or configuration.', {graphId});
+        }
+        achievementReceipt = {
+          achievementBindings: {...mapping, sourceSha256: outputSha256},
+          achievementBindingVerification: {status: 'static-readback-verified', sourceSha256, outputSha256,
+            graphs: [actual], officialImport: 'unknown', runtime: 'unknown'},
+        };
+      }
+      return {mapPath: output, outputSha256, sourceSha256, witnessSha256, levelIdentity, graphId, witnessGraphId, graphSha256,
+        ...(context.crossLevel ? {witnessLevelIdentity} : {}),
+        graph, ...binding.anchor, member: options.binding.member, ...achievementReceipt,
+        verification: {status: 'static-readback-verified', officialImport: 'unknown', runtime: 'unknown', persistence: 'unknown'}};
     }});
 }

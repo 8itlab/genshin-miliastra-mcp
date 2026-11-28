@@ -64,6 +64,33 @@ test('direct Service calls require the existing copy confirmation and protocol b
   }
 });
 
+test('MCP native build rejects mismatched ordinary achievement bindings without staging a candidate', async t => {
+  const {workspace, args, bytes} = setup(t);
+  const service = new Service({workspace, saveRoots: [], allowLive: false});
+  const tool = toolRegistry(service).find(tool => tool.name === name);
+  const code = `import {g} from 'genshin-ts/runtime/core';
+g.server({id: ${args.graphId}, name: '_GSTS_PtStage'}).on('whenEntityIsCreated', (event, f) => {
+  f.setAchievementProgressTally(event.eventSourceEntity, achievementSerial('probe.first'), 1n);
+});`;
+  const achievementBindings = {sourceSha256: args.sourceSha256, levelIdentity: args.levelIdentity,
+    configVersion: 'probe-v1', serials: [{key: 'probe.first', serial: 2}]};
+  const request = {...args, code, achievementBindings};
+  assert.deepEqual(tool.schema.parse(request), request);
+  assert.equal(tool.schema.safeParse({...request, achievementBindings: {...achievementBindings, unchecked: true}}).success, false);
+  const entries = fs.readdirSync(workspace, {recursive: true});
+  for (const [bindings, error] of [
+    [{...achievementBindings, sourceSha256: '0'.repeat(64)}, 'ACHIEVEMENT_SOURCE_CHANGED'],
+    [{...achievementBindings, levelIdentity: '1073742010'}, 'ACHIEVEMENT_LEVEL_MISMATCH'],
+    [{...achievementBindings, serials: [{key: 'probe.other', serial: 2}]}, 'ACHIEVEMENT_BINDING_UNKNOWN_KEY'],
+    [{...achievementBindings, serials: [{key: 'probe.first', serial: 917}]}, 'ACHIEVEMENT_BINDING_UNREGISTERED_SERIAL'],
+  ]) {
+    const response = await invokeTool(tool, {...request, achievementBindings: bindings});
+    assert.equal(response.structuredContent.error.code, error);
+    assert.deepEqual(fs.readdirSync(workspace, {recursive: true}), entries);
+  }
+  for (const filename of [args.mapPath, args.witnessMapPath]) assert.deepEqual(fs.readFileSync(filename), bytes);
+});
+
 test('CLI reports the ordinary compiler diagnostics and publishes no GIL on a type failure', t => {
   const {workspace, args, bytes} = setup(t);
   const argsPath = path.join(workspace, 'cli-args.json');
