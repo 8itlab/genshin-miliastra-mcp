@@ -148,13 +148,15 @@ function readNodeReference(record){
   const [role,link,direction]=roleInfo;
   const target=optional(sub(sub(definition,107),link),1,0);
   const pins=wireFields(definition,direction,2);
-  if(!target||!pins.some(pin=>optional(sub(sub(fields(pin.data),4),104),2,0)===target))return null;
+  if(!target)throw new Error('Missing structure link on a named structure node.');
+  if(!pins.some(pin=>optional(sub(sub(fields(pin.data),4),104),2,0)===target))return null;
   const nodeId=optional(sub(sub(definition,4),1),5,0);
-  return nodeId?{role,structId:number(target),nodeId:number(nodeId)}:null;
+  if(!nodeId)throw new Error('Missing node ID on a named structure node.');
+  return {role,structId:number(target),nodeId:number(nodeId)};
 }
-function readLibrary(root){
+function readLibrary(data){
   const listed=new Set();
-  for(const entry of wireFields(sub(root,6),1,2)){
+  for(const entry of wireFields(fields(data),1,2)){
     const parts=fields(entry.data);
     if(optional(parts,1,0)!==29n)continue;
     const tabs=[sub(parts,3),...wireFields(sub(parts,2),4,2).map(t=>fields(t.data))];
@@ -181,18 +183,25 @@ function readConfig(mapPath){
   const native=records.filter(r=>r.native);
   if(!unique(records,'structId')||!unique(native,'name'))issues.push({code:'AMBIGUOUS_STRUCTURE_ID_OR_NAME'});
   const structureStatus=issues.length?'unknown':'observed';
-  const refs=[];
+  const refs=[],nodeIssues=[];
   wireFields(graphLibrary,2,2).forEach((record,index)=>{
     try{
       const ref=readNodeReference(record);
       if(ref)refs.push(ref);
-    }catch(error){issues.push({code:'UNSUPPORTED_NODE_DEFINITION',index,reason:error.message});}
+    }catch(error){nodeIssues.push({code:'UNSUPPORTED_NODE_DEFINITION',index,reason:error.message});}
   });
-  const registered=readLibrary(root);
+  if(!unique(refs,'nodeId'))nodeIssues.push({code:'AMBIGUOUS_STRUCTURE_NODE_IDS'});
+  issues.push(...nodeIssues);
+  const nodeReferenceStatus=nodeIssues.length?'unknown':'observed';
+  let registered;
+  try{
+    const library=optional(root,6,2);
+    if(library!==undefined)registered=readLibrary(library);
+  }catch(error){issues.push({code:'UNSUPPORTED_STRUCTURE_LIBRARY',reason:error.message});}
   const structures=native.map(({native:_,...row})=>{
     const nodeReferences={assemble:[],split:[],modify:[]};
     for(const ref of refs)if(ref.structId===row.structId)nodeReferences[ref.role].push(ref.nodeId);
-    return {...row,libraryRegistered:registered.has(row.structId),nodeReferences};
+    return {...row,libraryRegistered:registered?registered.has(row.structId):null,nodeReferences,nodeReferenceStatus};
   });
   const templateRecordCount=saveLibrary.filter(f=>f.id===1&&f.wire===2).length;
   const unknownTemplateLayout=saveLibrary.some(f=>f.wire!==2||![1,3].includes(f.id));
@@ -224,6 +233,14 @@ function compareStructures(config,expected,checks){
     if(!actual)continue;
     const path=`structures.${row.name}`;
     if(row.structId!==undefined)match(`${path}.structId`,actual.structId,row.structId);
+    const registrationPath=`${path}.libraryRegistered`;
+    if(actual.libraryRegistered===null)checks.push({path:registrationPath,status:'unknown'});
+    else match(registrationPath,actual.libraryRegistered,true);
+    for(const [role,ids] of Object.entries(actual.nodeReferences)){
+      const refPath=`${path}.nodeReferences.${role}`;
+      if(actual.nodeReferenceStatus==='unknown')checks.push({path:refPath,status:'unknown'});
+      else match(refPath,ids.length,1);
+    }
     if(!row.fields)continue;
     match(`${path}.fields`,actual.fields.map(f=>f.name),row.fields.map(f=>f.name));
     const members=new Map(actual.fields.map(f=>[f.name,f]));

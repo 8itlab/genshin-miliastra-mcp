@@ -42,7 +42,7 @@ test('native structure readback exposes the wire ID, exact node references and d
   assert.equal(result.structures[0].internalId,13);
   assert.deepEqual(result.structures[0].fields.map(({name,type,default:value})=>({name,type,default:value})),expectedRow.fields);
   assert.equal(result.structures[0].fields[3].encodedDefaultLength,2);
-  assert.deepEqual(result.structures[0].nodeReferences,{assemble:[1610613000],split:[1610613001],modify:[]});
+  assert.deepEqual(result.structures[0].nodeReferences,{assemble:[1610613000],split:[1610613001],modify:[1610613002]});
   assert.equal(result.structures[0].libraryRegistered,true);
   assert.equal(validateSaveConfig({mapPath,expected:{structures:[expectedRow]}}).status,'verified');
   assert.equal(validateSaveConfig({mapPath,expected:{structures:[{...expectedRow,structId:1}]}}).status,'mismatch');
@@ -66,10 +66,25 @@ test('opaque templates, inner lengths, and platform evidence never match by assu
 });
 
 test('conflicting mirror records, duplicate IDs and unknown kinds never validate',t=>{
-  for(const options of [{inconsistent:true},{duplicate:true},{unknownKind:true}]){
+  for(const options of [{inconsistent:true},{duplicate:true},{unknownKind:true},{invalidMemberCount:true}]){
     const {mapPath}=fixture(t,options);
     assert.equal(inspectSaveConfig({mapPath}).structureStatus,'unknown');
     assert.equal(validateSaveConfig({mapPath,expected:{structures:[expectedRow]}}).status,'unknown');
+  }
+});
+
+test('missing library registrations and missing, wrong or unparseable node references leave a structure unverified',t=>{
+  const checks=[
+    [{registration:false},'libraryRegistered','mismatch'],
+    [{nodes:false},'nodeReferences.assemble','mismatch'],
+    [{wrongPin:true},'nodeReferences.modify','mismatch'],
+    [{nodes:false,unsupportedNode:true},'nodeReferences.assemble','unknown'],
+  ];
+  for(const [options,property,status] of checks){
+    const {mapPath}=fixture(t,options);
+    const result=validateSaveConfig({mapPath,expected:{structures:[expectedRow]}});
+    assert.equal(result.status,status);
+    assert.equal(result.checks.find(c=>c.path===`structures.TestRow.${property}`).status,status);
   }
 });
 
