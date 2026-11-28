@@ -97,6 +97,8 @@ function inspectBytes(file, bytes) {
   let payload;
   try {
     payload = container(bytes);
+    // The shared container reader accepts assets as well as level saves.
+    if (bytes.readUInt32BE(12) !== 2) throw new Error('Unexpected GIL container kind');
   } catch {
     fail('INVALID_GIL', 'mapPath is not a supported GIL container.', {mapPath: file});
   }

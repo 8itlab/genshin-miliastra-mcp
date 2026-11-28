@@ -74,3 +74,14 @@ test('keeps unknown fields and rarity values unresolved', t => {
   assert.equal(result.configuration.allowRoomSettlement, null);
   assert.deepEqual(result.verification.unknownFieldPaths, ['f25.f3.f99']);
 });
+
+test('rejects a GIA or unknown container kind even under a .gil filename', t => {
+  const workspace = temporaryDirectory(t);
+  for (const kind of [3, 99]) {
+    const bytes = fs.readFileSync(editorSample);
+    bytes.writeUInt32BE(kind, 12);
+    const file = path.join(workspace, `wrong-kind-${kind}.gil`);
+    fs.writeFileSync(file, bytes);
+    assert.throws(() => inspectAchievements({mapPath: file}), {code: 'INVALID_GIL'});
+  }
+});
