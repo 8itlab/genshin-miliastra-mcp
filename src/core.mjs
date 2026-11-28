@@ -4,7 +4,7 @@ import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { inspectSaveConfig, validateSaveConfig } from './scene/save-config.mjs';
+import { applySaveConfig, inspectSaveConfig, validateSaveConfig } from './scene/save-config.mjs';
 import { sha, fail, packageRoot, inspectBytes, inspectFile, inspectGia, inject } from './adapter.mjs';
 import { inspectEditorConnection } from './editor-connection.mjs';
 import { inspectCompiledAssetText } from './compiled-text-check.mjs';
@@ -311,6 +311,9 @@ export class Service {
   }
   validateSaveConfig({mapPath,expected}) {
     return validateSaveConfig({mapPath:this.assertRead(mapPath),expected});
+  }
+  applySaveConfig(args) {
+    return applySaveConfig({...args,mapPath:this.assertRead(args.mapPath)},this.workspace);
   }
   // What a server graph can call (nodes.d.ts) and listen to (events-payload.d.ts), parsed once into plain records.
   docIndex() {

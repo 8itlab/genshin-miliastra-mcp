@@ -13,7 +13,18 @@ import {nativeSaveConfigFixture} from '../fixtures/native-save-config.mjs';
 const fixture = path.join(ROOT, 'knowledge/samples/gil/mhg6ak9g62oy_字典与结构体.gil');
 const sha256 = file => createHash('sha256').update(readFileSync(file)).digest('hex');
 
-test('MCP save inspection and validation respect the configured read root', async () => {
+function callCli(workspace, env, tool, args) {
+  const argsPath = path.join(workspace, 'cli-args.json');
+  writeFileSync(argsPath, JSON.stringify(args));
+  const cli = spawnSync(process.execPath, [path.join(ROOT, 'scripts/dev/mcp_cli.mjs'), 'call', tool, argsPath], {
+    env, encoding: 'utf8', timeout: 30000, windowsHide: true,
+  });
+  assert.ifError(cli.error);
+  assert.equal(cli.status, 0, cli.stderr || cli.stdout);
+  return JSON.parse(cli.stdout).result;
+}
+
+test('MCP and CLI read save configuration and apply a single-slot template to a copy', async () => {
   const workspace = mkdtempSync(path.join(tmpdir(), 'miliastra-save-config-'));
   const mapPath = path.join(workspace, 'official-structure-sample.gil');
   copyFileSync(fixture, mapPath);
@@ -29,10 +40,12 @@ test('MCP save inspection and validation respect the configured read root', asyn
     }));
     const inspect = 'scene_inspect_save_config';
     const validate = 'scene_validate_save_config';
+    const apply = 'scene_apply_save_config';
     const tools = (await client.listTools()).tools;
     for (const name of [inspect, validate]) {
       assert.equal(tools.find(tool => tool.name === name)?.annotations?.readOnlyHint, true);
     }
+    assert.equal(tools.find(tool => tool.name === apply)?.annotations?.readOnlyHint, false);
     const schema = tools.find(tool => tool.name === validate).inputSchema;
     const structure = schema.properties.expected.properties.structures.items.properties;
     for (const property of [structure.internalId, structure.fields.items.properties.memberId]) {
@@ -73,19 +86,29 @@ test('MCP save inspection and validation respect the configured read root', asyn
       {name: 'TestTemplate', templateId: 1073741825, libraryRegistered: true, enabled: null, entries: null},
     ]);
     assert.equal(identityResult.structuredContent.evidence.saveLibrary.sections[0].templateRecords.length, 1);
-    const argsPath = path.join(workspace, 'identity.json');
-    writeFileSync(argsPath, JSON.stringify(identityArgs));
-    const cli = spawnSync(process.execPath, [path.join(ROOT, 'scripts/dev/mcp_cli.mjs'), 'call', validate, argsPath], {
-      env, encoding: 'utf8', timeout: 30000, windowsHide: true,
-    });
-    assert.ifError(cli.error);
-    assert.equal(cli.status, 0, cli.stderr || cli.stdout);
-    assert.deepEqual(JSON.parse(cli.stdout).result, JSON.parse(JSON.stringify(identityResult.structuredContent)));
+    assert.deepEqual(callCli(workspace, env, validate, identityArgs), JSON.parse(JSON.stringify(identityResult.structuredContent)));
     assert.deepEqual(readFileSync(syntheticPath), synthetic);
+
+    const switchSource = path.join(workspace, 'synthetic-observed-switch.gil');
+    const switchBytes = nativeSaveConfigFixture({readableTemplate:true,editorVersion:'CNRELWin7.2.0',integerStructure:true});
+    writeFileSync(switchSource, switchBytes);
+    const switchArgs = {mapPath:switchSource,testCopyConfirmed:true,mapping:{sourceSha256:sha256(switchSource),levelIdentity:'1073742001'},
+      template:{templateId:1073741825,enabled:false,entry:{structId:1077936131,outerLength:2}}};
+    const updated = await client.callTool({name:apply,arguments:switchArgs});
+    assert.equal(updated.isError, undefined, JSON.stringify(updated.structuredContent));
+    assert.notEqual(updated.structuredContent.mapPath, switchSource);
+    assert.equal(updated.structuredContent.templates[0].enabled, false);
+    assert.deepEqual(updated.structuredContent.templates[0].entries, [{structure:'TestRow',structId:1077936131,outerLength:2}]);
+    assert.equal(updated.structuredContent.verification.status, 'static-readback-verified');
+    assert.equal(sha256(updated.structuredContent.mapPath), updated.structuredContent.outputSha256);
+    assert.deepEqual(callCli(workspace, env, apply, switchArgs), JSON.parse(JSON.stringify(updated.structuredContent)));
+    assert.deepEqual(readFileSync(switchSource), switchBytes);
 
     const outsideWorkspace = await client.callTool({name: validate, arguments: {mapPath: fixture, expected}});
     assert.equal(outsideWorkspace.structuredContent.error.code, 'PATH_OUTSIDE_ROOTS');
     assert.equal(outsideWorkspace.isError, true);
+    const outsideApply = await client.callTool({name:apply,arguments:{...switchArgs,mapPath:fixture}});
+    assert.equal(outsideApply.structuredContent.error.code, 'PATH_OUTSIDE_ROOTS');
     const invalidPath = await client.callTool({name: inspect, arguments: {mapPath: 2}});
     assert.equal(invalidPath.isError, true);
     assert.equal(sha256(mapPath), before);

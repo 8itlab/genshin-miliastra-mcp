@@ -11,7 +11,7 @@ import { effectCatalog, soundCatalog, musicCatalog, creatureAnimations } from '.
 import { searchKnowledge, readKnowledge } from './knowledge.mjs';
 import { achievementApplySchema } from './scene/achievements.mjs';
 import { imageCatalog } from './scene/images.mjs';
-import { inspectSaveConfigSchema, validateSaveConfigSchema } from './scene/save-config.mjs';
+import { applySaveConfigSchema, inspectSaveConfigSchema, validateSaveConfigSchema } from './scene/save-config.mjs';
 import { listSceneEntities, removeEntities, listCameras, setCamera, listPrefabs, addPrefab, updatePrefab, addShapePrefab, previewShapes, listRespawnPoints, addRespawnPoint, setPlayerCount, setRevive, listFactions, setFactionHostility, getLevelSettings, setLevelSettings, getTerrain, setTerrain, addGraph, addCreatureSkill, listCreatureSkills, setCreatureLogic, addComponents, listComponents, addProgressBar, addTextBox, addImage, listInterface, addUnitStatus, listUnitStatuses, addEnvironment, listEnvironments, addLight, listClasses, setClass, addSignal, addCardSelector, SIGNAL_PARAMETER_TYPES, signalDeclarationFaults, listSignals, addGlobalTimer, listGlobalTimers, addTimerDisplay, listPresetPoints, addPresetPoint, setSpawn, addCurrency, listCurrencies, addSkill, listSkills, addItem, addShop, listItems, addButton } from './scene-save.mjs';
 import { setClientScript, listClientScripts, addClientUi, addClientTemplate, removeClient, checkClientScripts, getClientUi, CLIENT_SCRIPT_TYPES, CLIENT_FILL_SHAPES } from './scene-save.mjs';
 import { readSimulatorSave, remapLuaNumbers, serverGraphSource } from './simulator-import.mjs';
@@ -564,10 +564,12 @@ register('scene_add_signal','Define a signal (信号) in a copy of a save: a lev
 register('scene_list_signals','List the names of the signals (信号) defined in a save, and what each carries (parameters: name and type, in order). Read-only.',{
   mapPath:z.string().optional()
 },a=>listSignals(a),true);
-register('scene_inspect_save_config','Read observed structures, local-save template IDs and names, and library registrations from a GIL. Template switches, slots, capacity and persistence may be unknown.',
+register('scene_inspect_save_config','Read observed structures, local-save template identities, library registrations and observed CN 7.2 switches from a GIL. Slots, capacity and persistence may be unknown.',
   inspectSaveConfigSchema.shape,a=>service.inspectSaveConfig(a),true);
 register('scene_validate_save_config','Compare expected structure or local-save configuration with observed GIL evidence. Each check reports verified, mismatch or unknown. Read-only.',
   validateSaveConfigSchema.shape,a=>service.validateSaveConfig(a),true);
+register('scene_apply_save_config','Update the one already-registered CNRELWin7.2.0 template with a recognized slot. Set enabled, bind an unassigned entry to an existing registered one-integer structure, or change the bound length between 1 and 2. Publishes a workspace copy after static readback.',
+  applySaveConfigSchema.shape,a=>service.applySaveConfig(a));
 register('scene_list_preset_points','List the preset points (预设点) of a save: id, name, position, rotation, and which one players start at. Read-only.',{
   mapPath:z.string().optional()
 },a=>listPresetPoints(a),true);

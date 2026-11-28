@@ -4,6 +4,7 @@ import path from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import {z} from 'zod';
 import {fail, sha} from '../adapter.mjs';
+import {publishVerifiedSaveCopy} from './save-copy.mjs';
 import {container, field, fields, one, replace, wrap} from './wire.mjs';
 
 const achievementPath = 'f25.f3';
@@ -207,83 +208,6 @@ function updateBytes(seed, updates) {
   return wrap(seed, replace(payload, 25, 2, replace(peripheral, 3, 2, Buffer.concat(ordinary))));
 }
 
-function isolatedSaveDirectory(workspace) {
-  if (typeof workspace !== 'string' || !workspace) fail('INVALID_WORKSPACE', 'A workspace directory is required.');
-  let directory = fs.realpathSync(workspace);
-  if (directory.split(path.sep).some(part => /^(beyondlocal|beyond_local_save_level)$/i.test(part))) {
-    fail('INVALID_WORKSPACE', 'Use a workspace outside the official editor save directories.');
-  }
-  for (const folder of ['scenes', 'saves']) {
-    directory = path.join(directory, folder);
-    try {
-      fs.mkdirSync(directory);
-    } catch (error) {
-      if (error.code !== 'EEXIST') throw error;
-    }
-    if (!fs.lstatSync(directory).isDirectory()) {
-      fail('INVALID_WORKSPACE', 'The achievements output directory must be a real workspace directory.', {directory});
-    }
-  }
-  return directory;
-}
-
-// A successful exclusive link may be followed by a crash or a concurrent retry before staging is removed.
-function reusePublishedCopy(directory, output, bytes) {
-  const statOptions = {bigint: true, throwIfNoEntry: false};
-  const existing = fs.lstatSync(output, statOptions);
-  if (!existing?.isFile() || existing.nlink > 2n || !fs.readFileSync(output).equals(bytes)) return false;
-  const sameFile = stat => stat?.isFile() && stat.dev === existing.dev && stat.ino === existing.ino;
-  if (existing.nlink === 2n) {
-    for (const entry of fs.readdirSync(directory, {withFileTypes: true})) {
-      if (!entry.isDirectory() || !entry.name.startsWith('.achievements-')) continue;
-      const staging = path.join(directory, entry.name);
-      const candidate = path.join(staging, 'candidate.gil');
-      if (!sameFile(fs.lstatSync(candidate, statOptions))) continue;
-      // The second link is our prepared file in this workspace, rather than an alias outside it.
-      fs.rmSync(candidate, {force: true});
-      try {
-        fs.rmdirSync(staging);
-      } catch (error) {
-        if (error.code !== 'ENOENT') throw error;
-      }
-      break;
-    }
-  }
-  // A different process may have completed the staging cleanup while we looked for the link.
-  const current = fs.lstatSync(output, statOptions);
-  return sameFile(current) && current.nlink === 1n;
-}
-
-function saveVerifiedCopy(workspace, outputName, bytes, outputSha, expected) {
-  let staging;
-  try {
-    const directory = isolatedSaveDirectory(workspace);
-    const output = path.join(directory, `${outputName ?? `achievements-${outputSha.slice(0, 24)}`}.gil`);
-    staging = fs.mkdtempSync(path.join(directory, '.achievements-'));
-    const staged = path.join(staging, 'candidate.gil');
-    fs.writeFileSync(staged, bytes, {flag: 'wx'});
-    const readback = inspectBytes(output, fs.readFileSync(staged));
-    if (readback.sourceSha256 !== outputSha || readback.levelIdentity !== expected.levelIdentity ||
-        !isDeepStrictEqual(readback.configuration, expected.configuration)) {
-      fail('ACHIEVEMENT_READBACK_MISMATCH', 'The staged GIL does not match the expected configuration.');
-    }
-    try {
-      // Atomically publish the fully verified file and refuse to overwrite an existing output.
-      fs.linkSync(staged, output);
-    } catch (error) {
-      if (error.code !== 'EEXIST') throw error;
-      if (!reusePublishedCopy(directory, output, bytes)) {
-        fail('ACHIEVEMENT_OUTPUT_CONFLICT', 'A different file already occupies the output path.', {mapPath: output});
-      }
-    }
-    return readback;
-  } catch (error) {
-    if (error.details) throw error;
-    fail('ACHIEVEMENT_OUTPUT_FAILED', 'The verified GIL could not be published in the workspace.', {cause: error.code});
-  } finally {
-    if (staging) fs.rmSync(staging, {recursive: true, force: true});
-  }
-}
 
 // Restricted offline update of fields already present on registered ordinary records. The caller owns the manifest.
 export function applyAchievements(args, workspace) {
@@ -315,7 +239,17 @@ export function applyAchievements(args, workspace) {
       ordinary: before.configuration.ordinary.map(record => ({...record, ...updates.get(record.serial)?.update})),
     },
   };
-  const result = saveVerifiedCopy(workspace, outputName, candidate, outputSha256, expected);
+  const result = publishVerifiedSaveCopy({workspace, outputName, bytes: candidate, outputSha256,
+    basename: 'achievements', errorPrefix: 'ACHIEVEMENT',
+    verify(output, bytes) {
+      const readback = inspectBytes(output, bytes);
+      if (readback.sourceSha256 !== outputSha256 || readback.levelIdentity !== expected.levelIdentity ||
+          !isDeepStrictEqual(readback.configuration, expected.configuration)) {
+        fail('ACHIEVEMENT_READBACK_MISMATCH', 'The staged GIL does not match the expected configuration.');
+      }
+      return readback;
+    },
+  });
   return {
     mapPath: result.mapPath,
     source: before.mapPath,

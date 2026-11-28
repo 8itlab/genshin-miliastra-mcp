@@ -3,7 +3,8 @@ import path from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import {z} from 'zod';
 import {fail,sha} from '../adapter.mjs';
-import {container,fields} from './wire.mjs';
+import {container,field,fields,one,replace,wrap} from './wire.mjs';
+import {publishVerifiedSaveCopy} from './save-copy.mjs';
 
 const types=new Map([
   [2,'GUID'],[3,'整数'],[4,'布尔值'],[5,'浮点数'],[6,'字符串'],[7,'GUID列表'],[8,'整数列表'],
@@ -13,6 +14,8 @@ const types=new Map([
 const defaultFields=new Map([[2,12],[3,13],[4,14],[5,15],[6,16],[8,18]]);
 const utf8=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
 const capacity={status:'unknown',documentedLimit:10000,observedUsage:null,unit:null};
+const cn72EditorVersion='CNRELWin7.2.0';
+const observedOuterLengths=[1,2];
 const name=z.string().min(1).refine(s=>s.trim()===s&&!s.includes('\0'),'Use a non-blank name without surrounding whitespace or NUL.');
 const id=z.number().int().min(1).max(0xffffffff);
 const int32=z.number().int().min(-0x80000000).max(0x7fffffff);
@@ -33,13 +36,21 @@ function uniqueDeclaredIds(values,key){return unique(values.filter(value=>value[
 const structure=z.object({name,structId:id.optional(),internalId:id.optional(),fields:z.array(member).max(50)
   .refine(v=>unique(v,'name')&&uniqueDeclaredIds(v,'memberId'),'Duplicate member name or ID.').optional()}).strict();
 const template=z.object({name,templateId:id.optional(),enabled:z.boolean().optional(),
-  entries:z.array(z.object({structure:name,outerLength:z.number().int().min(1).max(200)}).strict())
+  entries:z.array(z.object({structure:name,structId:id.optional(),outerLength:z.number().int().min(1).max(200)}).strict())
     .max(100).refine(v=>unique(v,'structure'),'Duplicate template structure.').optional()}).strict();
 const expected=z.object({structures:z.array(structure).max(999).refine(v=>unique(v,'name')&&uniqueDeclaredIds(v,'structId')&&uniqueDeclaredIds(v,'internalId'),
   'Duplicate structure name or ID.').optional(),template:template.nullable().optional()}).strict().refine(v=>v.structures!==undefined||v.template!==undefined,
   'Give structures or a template expectation.');
 export const inspectSaveConfigSchema=z.object({mapPath:z.string().min(1)}).strict();
 export const validateSaveConfigSchema=inspectSaveConfigSchema.extend({expected});
+export const applySaveConfigSchema=inspectSaveConfigSchema.extend({
+  testCopyConfirmed:z.literal(true),
+  mapping:z.object({sourceSha256:z.string().regex(/^[0-9a-f]{64}$/),levelIdentity:z.string().regex(/^[1-9]\d*$/)}).strict(),
+  template:z.object({templateId:id,enabled:z.boolean().optional(),entry:z.object({structId:id,
+    outerLength:z.union(observedOuterLengths.map(length=>z.literal(length))).optional()}).strict().optional()})
+    .strict().refine(value=>value.enabled!==undefined||value.entry!==undefined,'Give enabled or an entry.'),
+  outputName:z.string().regex(/^[A-Za-z0-9_-]{1,60}$/).optional(),
+});
 
 function argumentsOf(schema,args){
   const result=schema.safeParse(args);
@@ -153,11 +164,12 @@ function readNodeReference(record){
   const pins=wireFields(definition,direction,2);
   if(!target)throw new Error('Missing structure link on a named structure node.');
   if(!pins.some(pin=>optional(sub(sub(fields(pin.data),4),104),2,0)===target))return null;
-  const nodeId=optional(sub(sub(definition,4),1),5,0);
+  const head=sub(sub(definition,4),1);
+  const nodeId=optional(head,5,0),graphType=optional(head,2,0);
   if(!nodeId)throw new Error('Missing node ID on a named structure node.');
-  return {role,structId:number(target),nodeId:number(nodeId)};
+  return {role,structId:number(target),nodeId:number(nodeId),graphType:graphType===undefined?null:number(graphType)};
 }
-function readLibrary(data,tabKind,recordKind){
+function readLibrary(data,tabKind,recordKind,uniqueRecords=false){
   const listed=new Set();
   for(const entry of wireFields(fields(data),1,2)){
     const parts=fields(entry.data);
@@ -165,16 +177,19 @@ function readLibrary(data,tabKind,recordKind){
     const tabs=[sub(parts,3),...wireFields(sub(parts,2),4,2).map(t=>fields(t.data))];
     for(const tab of tabs)for(const item of wireFields(tab,5,2)){
       const row=fields(item.data);
-      if(optional(row,1,0)===recordKind)listed.add(number(optional(row,2,0)));
+      if(optional(row,1,0)!==recordKind)continue;
+      const recordId=number(optional(row,2,0));
+      if(uniqueRecords&&listed.has(recordId))throw new Error('Duplicate template library registration.');
+      listed.add(recordId);
     }
   }
   return listed;
 }
 
-function readRegistration(root,tabKind,recordKind,issueCode,issues){
+function readRegistration(root,tabKind,recordKind,issueCode,issues,uniqueRecords=false){
   try{
     const library=optional(root,6,2);
-    return library===undefined?null:readLibrary(library,tabKind,recordKind);
+    return library===undefined?null:readLibrary(library,tabKind,recordKind,uniqueRecords);
   }catch(error){
     issues.push({code:issueCode,reason:error.message});
     return null;
@@ -197,25 +212,53 @@ function tryFields(data){
   try{return fields(data);}catch{return null;}
 }
 
-function readTemplateIdentity(parts,registered){
+function linkableIntegerStructure(structure){
+  if(!structure||structure.libraryRegistered!==true||structure.nodeReferenceStatus!=='observed'||structure.fields.length!==1)return false;
+  const [member]=structure.fields,server=structure.nodeReferencesByGraphType[20000];
+  return member.typeId===3&&member.defaultStatus==='observed'&&member.default===0&&server!==undefined&&
+    Object.values(server).every(ids=>ids.length===1);
+}
+
+// This recognizes the one slot captured in CN 7.2, including its native chip identity.
+function readTemplateDetails(record,body,structures){
+  try{
+    if(record.some(part=>![1,2].includes(part.id))||body.some(part=>![1,2,501].includes(part.id)))return null;
+    const flag=optional(body,1,0);
+    if(flag!==undefined&&flag!==1n)return null;
+    const slot=fields(optional(body,2,2)),outerLength=number(optional(slot,3,0));
+    if(slot.length!==4||optional(slot,1,0)!==1n||text(optional(slot,4,2))!=='1_chip_1'||!observedOuterLengths.includes(outerLength))return null;
+    const ref=fields(optional(slot,2,2)),enabled=flag===1n;
+    if(ref.length===0)return outerLength===1?{enabled,entries:[]}:null;
+    if(ref.length!==2||optional(ref,1,0)!==1n)return null;
+    const structId=number(optional(ref,2,0)),structure=structures.get(structId);
+    if(!linkableIntegerStructure(structure))return null;
+    return {enabled,entries:[{structure:structure.name,structId,outerLength}]};
+  }catch{return null;}
+}
+
+function readTemplateIdentity(parts,registered,editorVersion,structures){
   const templateId=number(optional(parts,1,0));
-  const name=text(optional(sub(parts,2),501,2));
+  const body=sub(parts,2),name=text(optional(body,501,2));
   if(!templateId||!name)throw new Error('Missing template ID or name.');
-  return {templateId,name,libraryRegistered:registered?.has(templateId)??null,enabled:null,entries:null};
+  const libraryRegistered=registered?.has(templateId)??null;
+  const details=editorVersion===cn72EditorVersion&&libraryRegistered&&registered.size===1?readTemplateDetails(parts,body,structures):null;
+  return {templateId,name,libraryRegistered,...(details??{enabled:null,entries:null})};
 }
 
 // Fingerprint wire records for comparing consecutive editor exports without exposing their contents.
-function inspectSaveLibrary(root,issues){
+function inspectSaveLibrary(root,editorVersion,structures,issues){
   const templates=[];
-  const registered=readRegistration(root,31n,4400n,'UNSUPPORTED_SAVE_TEMPLATE_LIBRARY',issues);
+  const registered=readRegistration(root,31n,4400n,'UNSUPPORTED_SAVE_TEMPLATE_LIBRARY',issues,true);
   let unreadableRecords=false;
-  const sections=root.filter(f=>f.id===31).map((section,sectionIndex)=>{
+  const saveSections=root.filter(f=>f.id===31);
+  const sections=saveSections.map((section,sectionIndex)=>{
     const parts=section.wire===2?tryFields(section.data):null;
     const templateRecords=parts&&parts.filter(f=>f.id===1&&f.wire===2).map((record,index)=>{
       const nested=tryFields(record.data);
       try{
         if(nested===null)throw new Error('Expected a template record message.');
-        templates.push(readTemplateIdentity(nested,registered));
+        const observedLayout=saveSections.length===1&&parts.length===1;
+        templates.push(readTemplateIdentity(nested,registered,observedLayout?editorVersion:null,structures));
       }catch(error){
         unreadableRecords=true;
         issues.push({code:'UNSUPPORTED_SAVE_TEMPLATE_RECORD',sectionIndex,index,reason:error.message});
@@ -234,15 +277,20 @@ function inspectSaveLibrary(root,issues){
   if(orphanRegistration)issues.push({code:'ORPHAN_SAVE_TEMPLATE_REGISTRATION',templateIds:[...registered]});
   const unresolved=unsupported||unreadableRecords||unknownTemplateLayout||duplicateIds||orphanRegistration;
   const templateStatus=unresolved?'unknown':templates.length?'observed':'absent';
-  return {templates,templateStatus,templateRecordCount,
+  const enabledTemplateId=templateStatus==='observed'&&templates[0]?.enabled===true?templates[0].templateId:null;
+  return {templates,templateStatus,templateRecordCount,enabledTemplateId,
     saveLibrary:{status:unsupported?'unknown':sections.length?'observed':'absent',sections}};
 }
 
-function readConfig(mapPath){
-  const bytes=readMap(mapPath);
+function editorVersionOf(root){
+  try{return text(optional(sub(root,29),1,2))||null;}catch{return null;}
+}
+
+function inspectBytes(mapPath,bytes){
   const payload=container(bytes);
   if(bytes.readUInt32BE(12)!==2)throw new Error('Container is not a GIL level.');
   const root=fields(payload),graphLibrary=fields(optional(root,10,2));
+  const editorVersion=editorVersionOf(root),cn72=editorVersion===cn72EditorVersion;
 
   const issues=[],records=[];
   wireFields(graphLibrary,6,2).forEach((record,index)=>{
@@ -261,25 +309,40 @@ function readConfig(mapPath){
     }catch(error){nodeIssues.push({code:'UNSUPPORTED_NODE_DEFINITION',index,reason:error.message});}
   });
   if(!unique(refs,'nodeId'))nodeIssues.push({code:'AMBIGUOUS_STRUCTURE_NODE_IDS'});
+  if(cn72&&refs.some(ref=>ref.graphType===null))nodeIssues.push({code:'UNKNOWN_STRUCTURE_NODE_GRAPH_TYPE'});
   issues.push(...nodeIssues);
   const nodeReferenceStatus=nodeIssues.length?'unknown':'observed';
-  const registered=readRegistration(root,29n,4100n,'UNSUPPORTED_STRUCTURE_LIBRARY',issues);
+  let registered=null;
+  if(cn72){
+    registered=readRegistration(root,33n,4600n,'UNSUPPORTED_STRUCTURE_LIBRARY',issues,true);
+  }else if(editorVersion==='CNRELWin7.1.0'||!root.some(part=>part.id===29)){
+    registered=readRegistration(root,29n,4100n,'UNSUPPORTED_STRUCTURE_LIBRARY',issues);
+  }
   const structures=native.map(({native:_,...row})=>{
     const nodeReferences={assemble:[],split:[],modify:[]};
-    for(const ref of refs)if(ref.structId===row.structId)nodeReferences[ref.role].push(ref.nodeId);
-    return {...row,libraryRegistered:registered?registered.has(row.structId):null,nodeReferences,nodeReferenceStatus};
+    const nodeReferencesByGraphType={};
+    for(const {structId,role,nodeId,graphType} of refs){
+      if(structId!==row.structId)continue;
+      nodeReferences[role].push(nodeId);
+      if(graphType!==null){
+        const context=nodeReferencesByGraphType[graphType]??={assemble:[],split:[],modify:[]};
+        context[role].push(nodeId);
+      }
+    }
+    return {...row,libraryRegistered:registered?registered.has(row.structId):null,nodeReferences,nodeReferencesByGraphType,nodeReferenceStatus};
   });
-  const {templates,templateStatus,templateRecordCount,saveLibrary}=inspectSaveLibrary(root,issues);
+  const structuresById=new Map(structureStatus==='observed'?structures.map(row=>[row.structId,row]):[]);
+  const {templates,templateStatus,templateRecordCount,enabledTemplateId,saveLibrary}=inspectSaveLibrary(root,editorVersion,structuresById,issues);
   const mapId=optional(root,1,0)?.toString()??null,mapName=optional(root,2,2);
-  return {mapPath,mapId,mapName:mapName?text(mapName):null,structures,structureStatus,templates,
-    templateStatus,enabledTemplateId:null,
-    capacity:{...capacity},issues,evidence:{kind:'offline-gil',decoderVersion:3,gilSchema:bytes.readUInt32BE(4),
+  return {mapPath,mapId,mapName:mapName?text(mapName):null,editorVersion,structures,structureStatus,templates,
+    templateStatus,enabledTemplateId,
+    capacity:{...capacity},issues,evidence:{kind:'offline-gil',decoderVersion:4,gilSchema:bytes.readUInt32BE(4),
       fileSha256:sha(bytes),templateRecordCount,saveLibrary,officialImport:'unknown',persistence:'unknown'}};
 }
 
 export function inspectSaveConfig(args){
   const {mapPath}=argumentsOf(inspectSaveConfigSchema,args);
-  try{return readConfig(mapPath);}catch(error){
+  try{return inspectBytes(mapPath,readMap(mapPath));}catch(error){
     if(error.code)throw error;
     fail('INVALID_GIL','Cannot read native save configuration in this level.',{mapPath,reason:error.message});
   }
@@ -302,10 +365,11 @@ function compareStructures(config,expected,checks){
     const registrationPath=`${path}.libraryRegistered`;
     if(actual.libraryRegistered===null)checks.push({path:registrationPath,status:'unknown'});
     else match(registrationPath,actual.libraryRegistered,true);
+    const serverRefs=actual.nodeReferencesByGraphType[20000];
     for(const [role,ids] of Object.entries(actual.nodeReferences)){
       const refPath=`${path}.nodeReferences.${role}`;
       if(actual.nodeReferenceStatus==='unknown')checks.push({path:refPath,status:'unknown'});
-      else match(refPath,ids.length,1);
+      else match(refPath,config.editorVersion===cn72EditorVersion?(serverRefs?.[role].length??0):ids.length,1);
     }
     if(!row.fields)continue;
     match(`${path}.fields`,actual.fields.map(f=>f.name),row.fields.map(f=>f.name));
@@ -345,8 +409,15 @@ function compareTemplate(config,expected,checks){
   if(expected.templateId!==undefined)checks.push({path:'template.templateId',status:'verified',actual:actual.templateId,expected:expected.templateId});
   checks.push({path:'template.libraryRegistered',status:actual.libraryRegistered===null?'unknown':actual.libraryRegistered?'verified':'mismatch',
     actual:actual.libraryRegistered,expected:true});
-  if(expected.enabled!==undefined)checks.push({path:'template.enabled',status:'unknown'});
-  if(expected.entries!==undefined)checks.push({path:'template.entries',status:'unknown'});
+  if(expected.enabled!==undefined)checks.push({path:'template.enabled',
+    status:actual.enabled===null?'unknown':actual.enabled===expected.enabled?'verified':'mismatch',actual:actual.enabled,expected:expected.enabled});
+  if(expected.entries!==undefined){
+    const wanted=expected.entries.map(({structure,structId,outerLength})=>({structure,outerLength,...(structId===undefined?{}:{structId})}));
+    const checked=actual.entries?.map(({structure,structId,outerLength},index)=>({structure,outerLength,
+      ...(wanted[index]?.structId!==undefined?{structId}:{})}));
+    checks.push({path:'template.entries',status:checked===undefined?'unknown':isDeepStrictEqual(checked,wanted)?'verified':'mismatch',
+      actual:actual.entries,expected:expected.entries});
+  }
 }
 
 export function validateSaveConfig(args){
@@ -356,4 +427,64 @@ export function validateSaveConfig(args){
   if(expected.template!==undefined)compareTemplate(config,expected.template,checks);
   const status=checks.some(c=>c.status==='mismatch')?'mismatch':checks.some(c=>c.status==='unknown')?'unknown':'verified';
   return {...config,status,checks};
+}
+
+function planTemplateEdit(config,{templateId,enabled,entry}){
+  const observed=config.templates[0];
+  if(config.templateStatus!=='observed'||observed?.templateId!==templateId||observed.enabled===null){
+    fail('SAVE_CONFIG_LAYOUT_UNSUPPORTED','Expected one uniquely registered CN 7.2 template with a recognized slot.',{templateId});
+  }
+  const enable=enabled??observed.enabled;
+  if(entry===undefined)return {...observed,enabled:enable};
+  const current=observed.entries[0];
+  if(current&&current.structId!==entry.structId){
+    fail('SAVE_CONFIG_BINDING_CHANGE_UNSUPPORTED','The existing slot must retain its native structure ID.',{templateId,structId:current.structId});
+  }
+  const structure=config.structures.find(row=>row.structId===entry.structId);
+  if(config.structureStatus!=='observed'||!linkableIntegerStructure(structure)){
+    fail('SAVE_CONFIG_STRUCTURE_UNSUPPORTED','The slot requires an existing registered structure with one integer member that defaults to zero.',{structId:entry.structId});
+  }
+  return {...observed,enabled:enable,entries:[{structure:structure.name,structId:entry.structId,outerLength:entry.outerLength??current?.outerLength??1}]};
+}
+
+function updateTemplate(bytes,observed,desired){
+  if(isDeepStrictEqual(observed,desired))return bytes;
+  const payload=container(bytes),saveLibrary=one(payload,31),record=one(saveLibrary,1),body=one(record,2);
+  let updatedBody=body;
+  if(!isDeepStrictEqual(observed.entries,desired.entries)){
+    const entry=desired.entries[0];
+    let slot=one(body,2);
+    if(observed.entries.length===0)slot=replace(slot,2,2,Buffer.concat([field(1,0,1),field(2,0,entry.structId)]));
+    if(one(slot,3,0)!==BigInt(entry.outerLength))slot=replace(slot,3,0,entry.outerLength);
+    updatedBody=replace(body,2,2,slot);
+  }
+  if(observed.enabled!==desired.enabled){
+    const unflagged=fields(updatedBody).filter(part=>part.id!==1).map(part=>part.raw);
+    updatedBody=Buffer.concat(desired.enabled?[field(1,0,1),...unflagged]:unflagged);
+  }
+  const updatedRecord=replace(record,2,2,updatedBody);
+  return wrap(bytes,replace(payload,31,2,replace(saveLibrary,1,2,updatedRecord)));
+}
+
+export function applySaveConfig(args,workspace){
+  const {mapPath,mapping,template,outputName}=argumentsOf(applySaveConfigSchema,args);
+  const file=path.resolve(mapPath),bytes=readMap(file);
+  const sourceSha256=sha(bytes);
+  if(sourceSha256!==mapping.sourceSha256)fail('SAVE_CONFIG_SOURCE_CHANGED','The mapping belongs to a different GIL revision.',{sourceSha256});
+  let before;
+  try{before=inspectBytes(file,bytes);}catch(error){fail('INVALID_GIL','Cannot read native save configuration in this level.',{mapPath:file,reason:error.message});}
+  if(before.mapId!==mapping.levelIdentity)fail('SAVE_CONFIG_LEVEL_MISMATCH','The mapping level identity does not match the GIL.',{levelIdentity:before.mapId});
+  const desired=planTemplateEdit(before,template);
+  const candidate=updateTemplate(bytes,before.templates[0],desired),outputSha256=sha(candidate);
+  const result=publishVerifiedSaveCopy({workspace,outputName,bytes:candidate,outputSha256,basename:'save-config',errorPrefix:'SAVE_CONFIG',
+    verify(output,staged){
+      const readback=inspectBytes(output,staged);
+      if(readback.evidence.fileSha256!==outputSha256||readback.mapId!==before.mapId||!isDeepStrictEqual(readback.templates,[desired])){
+        fail('SAVE_CONFIG_READBACK_MISMATCH','The staged GIL does not match the expected template configuration.');
+      }
+      return readback;
+    },
+  });
+  return {...result,source:file,sourceSha256,outputSha256,mapping:{...mapping,sourceSha256:outputSha256},changed:!candidate.equals(bytes),
+    verification:{status:'static-readback-verified',officialImport:'unknown',persistence:'unknown'}};
 }
