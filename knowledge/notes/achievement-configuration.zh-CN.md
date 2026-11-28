@@ -91,6 +91,8 @@ console.log(output.mapPath, output.outputSha256, output.changes, reused.changes)
 
 ## 官方运行与待验
 
+国服 7.2 的 MODE 整图携带官方编辑器已注册的普通成就序号 `2` 和 `3`，成功导入为独立本机存档，并经首次保存保留完整的 `f25.f3`，包括序号 `3` 的描述 `EXP desc`。首次保存更新了内嵌关卡 ID，后续成就绑定使用新 ID 和当前文件哈希。低层单条成就重放候选的导入和空白关卡的新序号分配仍待独立验证。[三份快照与玩家图读回](native-persistence-integration.zh-CN.md#mode-整图的官方导入与首次保存)
+
 旧实验的原生触发、查询和重复绝对设置探针已在固定源 `985346b545beba4a65e50c8b36aa6f858bc8b2eb` 上保全。`run-probe.mjs offline` 重新编译并读回 39 个节点、52 条连线，GIL SHA-256 `13d75d79c55d49a3be4b1b46f25a11feb3303b0a44c16f221a03f35f3780ddd1`。该结果使用合成序号，客户端导入和运行均待验。[旧实验和官方取证步骤](https://github.com/FurinyaDev/Slay-the-Heavens-Fork-A/blob/985346b545beba4a65e50c8b36aa6f858bc8b2eb/experiments/native-persistence-probe/achievements/README.md)
 
 同一独立实验关卡中的官方客户端手动试玩，已在真实序号 `2` 上观察到查询未完成、两次绝对设置 `1`、查询仍未完成、设置到门槛 `2` 后查询已完成，以及进入结算分支。退出再进入及「重新挑战」两项对照的首次查询均未完成。后两次采集时本机存档哈希已偏离基线，「重新挑战」前也没有完成态查询记录。这组日志的启动模式、所用预设和结算结果仍待确认。[试验事件与快照证据](native-persistence-integration.zh-CN.md#官方客户端手动试玩)
