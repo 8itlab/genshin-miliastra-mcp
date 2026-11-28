@@ -176,6 +176,7 @@ AI 做出来的东西写在存档的副本里；试玩时工具把副本导入�
 | `scene_get_level_settings` | 读关卡设置：仇恨类型、仇恨转移倍率、关卡时钟的起始时刻和流速（改用 `scene_set_level_settings`，见下面“搭场景”） |
 | `scene_compare_native_save_upgrade` | 只读对比同一关卡两份固定 SHA-256 的 GIL，逐项报告局内存档配置变化及官方指南明确的风险或受支持增量。[局内存档升级对比](knowledge/native-save-config.zh-CN.md#局内存档升级对比) |
 | `scene_copy_native_save_registration` | 从真实见证复制已启用的单槽、单整数原生存档注册到兼容的国服 7.2 实验副本，静态读回模板、结构及节点注册 |
+| `scene_build_native_save_graph` | 用 Genshin-TS 构建原生玩家存档图。可显式固定另一关卡的官方见证，核对匹配注册后写入目标玩家空图槽。[调用与读回](knowledge/native-save-config.zh-CN.md#从-typescript-构建原生玩家存档图) |
 | `scene_copy_issued_achievements` | 核对调用方提供的同关卡国服 7.2 GIL 证据对，再将其中新增的普通成就原始记录复制到同关卡的隔离副本，返回静态读回 |
 | `scene_batch` | 一次调用里依次做一串 `scene_*` 改动，每一步用上一步返回的存档，后面的步骤能引用前面返回的编号；哪一步失败就停在哪一步并说明原因 |
 | `write_graphs` | 写节点图：一次调用把一张或多张图的源码类型检查、编译、写进存档副本（三十七张图约二十秒），返回可以试玩的存档和每张图的节点数；哪张编译不过就停在哪张并报出错误；只改了几张就只发那几张。早先分五步做的那组工具（建项目、改源码、构建、预览、写入）默认不再列出，要用时设环境变量 `MILIASTRA_STEP_TOOLS=1` |

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import {isDeepStrictEqual} from 'node:util';
 import {z} from 'zod';
 import {fail, inspectBytes, sha} from '../adapter.mjs';
+import {crossLevelTemplates, verifyCrossLevelContext, verifyCrossLevelRoles, verifyEmittedWitnessReferences} from './native-save-cross-level.mjs';
 import {graphSlot, playerTemplateOf, readLevel, verifyNativeContext} from './native-save-graph.mjs';
 import {inspectSaveConfigBytes} from './save-config.mjs';
 import {publishVerifiedSaveCopy} from './save-copy.mjs';
@@ -10,9 +11,10 @@ import {container, field, fields, one, replace, wrap} from './wire.mjs';
 export const nativeSaveBuildMarkers = Object.freeze({read: '__MCP_NATIVE_SAVE_READ__', write: '__MCP_NATIVE_SAVE_WRITE__'});
 const id = z.number().int().min(1).max(0xffffffff);
 const checksum = z.string().regex(/^[a-f0-9]{64}$/);
+const levelId = z.string().regex(/^[1-9]\d*$/);
 const input = z.object({
   mapPath: z.string().min(1), witnessMapPath: z.string().min(1), sourceSha256: checksum, witnessSha256: checksum,
-  levelIdentity: z.string().regex(/^[1-9]\d*$/), graphId: id, witnessGraphId: id,
+  levelIdentity: levelId, witnessLevelIdentity: levelId.optional(), graphId: id, witnessGraphId: id,
   binding: z.object({templateId: id, structId: id, member: z.string().min(1).max(200)}).strict(),
   compiledGia: z.instanceof(Buffer), compiledIr: z.instanceof(Buffer),
   outputName: z.string().regex(/^[A-Za-z0-9_-]{1,60}$/).optional(),
@@ -48,15 +50,19 @@ function sourceFile(file, expected) {
 
 function targetContext(args, targetBytes, witnessBytes) {
   const target = readLevel(targetBytes), witness = readLevel(witnessBytes);
-  same([target.levelIdentity, witness.levelIdentity], [args.levelIdentity, args.levelIdentity], 'Declared level identity does not match both inputs.');
+  const crossLevel = args.witnessLevelIdentity !== undefined;
+  const {levelIdentity, witnessLevelIdentity = levelIdentity} = args;
+  checked(!crossLevel || witnessLevelIdentity !== levelIdentity, 'The cross-level witness identity must differ from the target.');
+  same([target.levelIdentity, witness.levelIdentity], [levelIdentity, witnessLevelIdentity], 'Declared level identity does not match the inputs.');
   const targetSlot = graphSlot(target.payload, args.graphId), witnessSlot = graphSlot(witness.payload, args.witnessGraphId);
   checked(fields(targetSlot.bytes).every(entry => entry.id === 1 || entry.id === 2), 'The player graph slot is not empty.');
   const targetOwner = playerTemplateOf(target.payload, args.graphId);
   same(playerTemplateOf(witness.payload, args.witnessGraphId), targetOwner, 'Player template identity differs.');
   const definitions = payload => fields(one(payload, 10)).filter(entry => entry.id !== 1).map(entry => entry.raw);
   same(definitions(target.payload), definitions(witness.payload), 'Native graph library definitions differ.');
-  same(one(target.payload, 31), one(witness.payload, 31), 'Native save domain differs.');
-  return {targetSlot, witnessSlot, target, witness, targetOwner};
+  if (crossLevel) verifyCrossLevelContext(target.payload, witness.payload, args.binding);
+  else same(one(target.payload, 31), one(witness.payload, 31), 'Native save domain differs.');
+  return {targetSlot, witnessSlot, target, witness, targetOwner, crossLevel};
 }
 
 function nativeBinding(args, context, targetBytes, witnessBytes) {
@@ -64,7 +70,10 @@ function nativeBinding(args, context, targetBytes, witnessBytes) {
   const a = inspectSaveConfigBytes(args.mapPath, targetBytes), b = inspectSaveConfigBytes(args.witnessMapPath, witnessBytes);
   checked(!a.issues.length && !b.issues.length && a.templates.length === 1 && b.templates.length === 1,
     'Both files must expose a single unambiguous template.');
-  same(a.templates, b.templates, 'Template registration or slot binding differs.');
+  if (context.crossLevel) {
+    same(crossLevelTemplates(a.templates), crossLevelTemplates(b.templates), 'Template registration or slot binding differs.');
+    verifyCrossLevelRoles(a.structures);
+  } else same(a.templates, b.templates, 'Template registration or slot binding differs.');
   same(a.structures, b.structures, 'Native structure registration differs.');
   const anchor = verifyNativeContext({bytes: targetBytes, ...context.target}, context.witnessSlot.bytes, args.mapPath, args.graphId);
   same([anchor.templateId, anchor.structId], [binding.templateId, binding.structId], 'Binding does not match the enabled registered slot.');
@@ -187,6 +196,34 @@ function witnessProfile(graph, binding, member) {
   same([int(assemblyValue, 4), int(scalar, 1), messages(scalar, 102).length], [3, 2, 1], 'Assembly witness needs a scalar input.');
   same(int(pins(known.get(roleIds[1])).get('3:0'), 4), 25, 'Split witness needs a structure input.');
   return {known, affiliations: [...affiliations.values()], roleIds};
+}
+
+function verifyCrossLevelWiring(graph, {known, roleIds}) {
+  const [assemble, split] = roleIds;
+  const expected = [
+    [50, {'3:0': 71}], [142, {'3:0': 50}], [128, {'3:0': 50}],
+    [assemble, {}], [split, {'3:0': 128}], [169, {'3:1': assemble}],
+    [22, {'3:0': 71, '3:2': 169}],
+  ];
+  const witnessNodes = nodes(graph), playerSources = new Set();
+  for (const [nodeFamily, links] of expected) {
+    const connected = [...pins(known.get(nodeFamily))].filter(([, pin]) => messages(pin, 5).length);
+    same(connected.map(([key]) => key).sort(), Object.keys(links).sort(),
+      `Unexpected connected pins on witness node family ${nodeFamily}.`);
+    for (const [key, pin] of connected) {
+      const link = one(pin, 5), target = int(link, 1), source = witnessNodes.get(target);
+      const sourceFamily = links[key];
+      checked(source && family(source) === sourceFamily &&
+        (sourceFamily === 71 || target === nodeIndex(known.get(sourceFamily))), 'Witness edge does not match its expected source node.');
+      if (sourceFamily === 71) playerSources.add(target);
+      same(fields(link).map(({id, wire}) => [id, wire]), [[1, 0], [2, 2], [3, 2]],
+        'Witness edge contains unrecognized fields.');
+      const output = one(link, 2);
+      checked(output.equals(one(link, 3)) && int(output, 1) === 4 && optionalInt(output, 2) === 0 &&
+        fields(output).every(({id, wire}) => [1, 2].includes(id) && wire === 0), 'Witness edge uses an unrecognized output pin.');
+    }
+  }
+  checked(playerSources.size === 1, 'Witness Get and Set must use the same observed player output.');
 }
 
 const dependency = arg => arg?.type === 'conn' ? arg.value.node_id : null;
@@ -376,14 +413,21 @@ export function buildNativeSaveGraph(args, workspace) {
   const parsed = input.safeParse(args);
   if (!parsed.success) fail('INVALID_ARGUMENT', 'Invalid native save build arguments.', {issues: parsed.error.issues});
   const options = parsed.data;
-  const {mapPath, witnessMapPath, sourceSha256, witnessSha256, graphId, witnessGraphId, levelIdentity, outputName} = options;
+  const {mapPath, witnessMapPath, sourceSha256, witnessSha256, graphId, witnessGraphId, levelIdentity, witnessLevelIdentity, outputName} = options;
   const targetBytes = sourceFile(mapPath, sourceSha256), witnessBytes = sourceFile(witnessMapPath, witnessSha256);
   const context = verify('CONTEXT_MISMATCH', () => targetContext(options, targetBytes, witnessBytes));
   const binding = verify('UNSUPPORTED', () => nativeBinding(options, context, targetBytes, witnessBytes));
   const profile = verify('UNSUPPORTED', () => witnessProfile(context.witnessSlot.bytes, binding, options.binding.member));
+  if (context.crossLevel) {
+    verify('WITNESS_WIRING', () => verifyCrossLevelWiring(context.witnessSlot.bytes, profile));
+  }
   const program = verify('INVALID_STOCK', () => stockProgram(options.compiledGia, options.compiledIr, context.targetSlot, graphId));
   verify('UNGUARDED_READ', () => verifyIndexGuard(program));
   const replacement = verify('INVALID_STOCK', () => lower(program, profile));
+  if (context.crossLevel) {
+    verify('WITNESS_REFERENCE', () => verifyEmittedWitnessReferences(replacement,
+      {...context.witness, bytes: witnessBytes}, binding.structure, profile.roleIds));
+  }
   const bytes = wrap(targetBytes, context.targetSlot.withGraph(replacement)), outputSha256 = sha(bytes), graphSha256 = sha(replacement);
   const rest = context.targetSlot.withGraph(empty);
   const graph = verify('READBACK_MISMATCH', () => {
@@ -403,6 +447,7 @@ export function buildNativeSaveGraph(args, workspace) {
         checked(sha(staged) === outputSha256 && readback.levelIdentity === levelIdentity &&
           slot.bytes.equals(replacement) && slot.withGraph(empty).equals(rest), 'The staged GIL differs from the compiled graph or target context.');
         return {mapPath: output, outputSha256, sourceSha256, witnessSha256, levelIdentity, graphId, witnessGraphId, graphSha256,
+          ...(context.crossLevel ? {witnessLevelIdentity} : {}),
           graph, ...binding.anchor, member: options.binding.member,
           verification: {status: 'static-readback-verified', officialImport: 'unknown', runtime: 'unknown', persistence: 'unknown'}};
       });

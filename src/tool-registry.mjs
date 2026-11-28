@@ -588,8 +588,9 @@ register('scene_copy_native_save_registration','Copy an observed CNRELWin7.2.0 e
   copyNativeSaveRegistrationSchema.shape,a=>service.copyNativeSaveRegistration(a));
 register('scene_copy_native_save_graph','Copy the complete native player graph from an official same-level CNRELWin7.2.0 witness into the existing graph slot of an isolated GIL copy. Requires exact input hashes, matching registration, graph identity and player mount. Verifies static bytes and preserves opaque graph fields.',
   copyNativeSaveGraphSchema.shape,a=>service.copyNativeSaveGraph(a));
-register('scene_build_native_save_graph','Compile trusted Genshin-TS with the existing compiler and lower the native-save-v1 placeholders __MCP_NATIVE_SAVE_READ__ and __MCP_NATIVE_SAVE_WRITE__ using an official CNRELWin7.2.0 witness. Requires exact input hashes, graph identities and a registered integer member binding. Returns a verified workspace GIL copy with offline evidence.',{
+register('scene_build_native_save_graph','Compile trusted Genshin-TS with the existing compiler and lower the native-save-v1 placeholders __MCP_NATIVE_SAVE_READ__ and __MCP_NATIVE_SAVE_WRITE__ using an official CNRELWin7.2.0 witness. Requires exact input hashes, graph identities and a registered integer member binding. A different witness level requires witnessLevelIdentity and matching native registration. Returns a verified workspace GIL copy with offline evidence.',{
   ...copyNativeSaveGraphSchema.shape,
+  witnessLevelIdentity:copyNativeSaveGraphSchema.shape.levelIdentity.optional().describe('Embedded level identity of a witness from a different level. Omit for a same-level witness. levelIdentity always identifies the target.'),
   witnessGraphId:graphId,
   protocol:z.literal('native-save-v1'),
   code:z.string().min(1).max(200000),

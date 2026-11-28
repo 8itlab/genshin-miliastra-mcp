@@ -163,9 +163,9 @@ MILIASTRA_ALLOW_LIVE_WRITE=0 node scripts/dev/mcp_cli.mjs call scene_copy_native
 
 ## 从 TypeScript 构建原生玩家存档图
 
-`scene_build_native_save_graph` 将受限的存档读写协议接入普通 Genshin-TS 类型检查和编译。目标使用同一 CNRELWin7.2.0 关卡中已挂到玩家模板的空服务器图，可以用 `scene_add_graph` 在副本中准备图槽。该关卡应已有启用并注册的单槽模板，绑定只有一个整数成员的现有结构。见证使用同一关卡的官方 GIL，提供已保存的 Get、Set、列表和结构体节点及其注册，见证图 ID 可与目标图 ID 不同。
+`scene_build_native_save_graph` 将受限的存档读写协议接入普通 Genshin-TS 类型检查和编译。目标是 CNRELWin7.2.0 关卡中已挂到玩家模板的空服务器图。该关卡应已有启用并注册的单槽模板，绑定只有一个整数成员的现有结构。官方见证提供已保存的 Get、Set、列表和结构体节点及其注册，见证图 ID 可与目标图 ID 不同。
 
-MCP 参数如下。
+以下为同关卡见证的 MCP 参数。
 
 ```json
 {
@@ -202,7 +202,11 @@ g.server({ id: 1073741826, name: '_GSTS_ExampleSaveGraph' })
   });
 ```
 
-在本地可信工作区用普通 CLI 调用。工具用本轮编译生成的 GIA 和 IR，按见证字节补齐原生针脚，再读回工作区 GIL。参数可选 `outputName` 固定副本文件名。回执包含两个输入哈希、`codeSha256`、图哈希和输出哈希。失败时没有发布的候选，官方导入、运行与跨局持久性均待实测。
+跨关卡使用官方见证时，加上 `witnessLevelIdentity`，填见证 GIL 的内嵌关卡 ID。`levelIdentity` 始终填目标 ID。两个 ID 都须与各自输入一致并互不相同。目标还没有注册时，可先用 `scene_copy_native_save_registration` 将真实见证中的匹配注册复制到兼容的目标副本，再用 `scene_add_graph` 以 `attachToPrefab: "player"` 准备空图。读取最后一个副本的 SHA-256 用作 `sourceSha256`，图 ID 和名称用该步骤的回执。
+
+跨关卡构建核对玩家模板身份、原生定义、注册和模板绑定。已有外层长度 1 和 2 均来自真实对照，构建保留目标配置和图挂载。工具核对见证原生节点的局部接线，再用本轮编译的 GIA 和 IR 构建目标图并读回 GIL。图中若残留可识别的见证专属引用，构建失败。参数可选 `outputName` 固定副本文件名。回执包含两个输入哈希、`codeSha256`、图哈希和输出哈希，跨关卡时还会返回 `witnessLevelIdentity`。失败时没有发布的候选，官方导入、运行与跨局持久性均待实测。
+
+在本地可信工作区用普通 CLI 调用。
 
 ```sh
 MILIASTRA_ALLOW_LIVE_WRITE=0 node scripts/dev/mcp_cli.mjs call scene_build_native_save_graph args.json

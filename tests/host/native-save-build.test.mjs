@@ -31,16 +31,19 @@ test('MCP parses the native build protocol and rejects undeclared binary inputs 
   const tool = toolRegistry(service).find(tool => tool.name === name);
   assert.equal(tool.readOnly, false);
   assert.deepEqual(tool.schema.parse(args), args);
-  for (const override of [{protocol: 'unknown'}, {testCopyConfirmed: false}, {compiledGia: 'base64'}, {compiledIr: '{}'}]) {
+  const crossLevel = {...args, witnessLevelIdentity: '1073742010'};
+  assert.deepEqual(tool.schema.parse(crossLevel), crossLevel);
+  for (const override of [{protocol: 'unknown'}, {testCopyConfirmed: false}, {compiledGia: 'base64'}, {compiledIr: '{}'},
+    {witnessLevelIdentity: '0'}, {witnessLevelIdentity: 1073742010}, {witnessLevelIdentity: null}]) {
     assert.equal(tool.schema.safeParse({...args, ...override}).success, false);
   }
   const entries = fs.readdirSync(workspace);
   for (const key of ['sourceSha256', 'witnessSha256']) {
-    const failure = await invokeTool(tool, {...args, [key]: '0'.repeat(64)});
+    const failure = await invokeTool(tool, {...crossLevel, [key]: '0'.repeat(64)});
     assert.equal(failure.structuredContent.error.code, 'NATIVE_SAVE_BUILD_STALE');
     assert.deepEqual(fs.readdirSync(workspace), entries);
   }
-  const outside = await invokeTool(tool, {...args, witnessMapPath: sample});
+  const outside = await invokeTool(tool, {...crossLevel, witnessMapPath: sample});
   assert.equal(outside.structuredContent.error.code, 'PATH_OUTSIDE_ROOTS');
   assert.deepEqual(fs.readdirSync(workspace), entries);
   const liveDirectory = path.join(workspace, 'BeyondLocal');

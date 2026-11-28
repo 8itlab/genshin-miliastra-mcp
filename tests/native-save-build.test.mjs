@@ -5,27 +5,27 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {loadGiaProto} from 'genshin-ts/injector/proto';
-import {container, fields} from '../src/scene/wire.mjs';
+import {container, field, fields, one, replace, wrap} from '../src/scene/wire.mjs';
 import {graphSlot} from '../src/scene/native-save-graph.mjs';
 import {buildNativeSaveGraph, nativeSaveBuildMarkers} from '../src/scene/native-save-build.mjs';
-import {ids, stockSaveBuild, syntheticSaveBuild} from './fixtures/native-save-build.mjs';
+import {crossLevelSaveBuild, ids, stockSaveBuild, syntheticSaveBuild} from './fixtures/native-save-build.mjs';
 import {nativeSaveConfigFixture} from './fixtures/native-save-config.mjs';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
-function setup(t, source, stock) {
+function setup(t, source, stock, witness = source) {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'miliastra-native-build-'));
   t.after(() => fs.rmSync(workspace, {recursive: true, force: true}));
   const mapPath = path.join(workspace, 'target.gil');
   const witnessMapPath = path.join(workspace, 'witness.gil');
   fs.writeFileSync(mapPath, source);
-  fs.writeFileSync(witnessMapPath, source);
-  const args = {mapPath, witnessMapPath, sourceSha256: sha(source), witnessSha256: sha(source),
+  fs.writeFileSync(witnessMapPath, witness);
+  const args = {mapPath, witnessMapPath, sourceSha256: sha(source), witnessSha256: sha(witness),
     levelIdentity: ids.level, graphId: ids.target, witnessGraphId: ids.witness,
     binding: {templateId: ids.template, structId: ids.structure, member: 'value'}, ...stock};
   return {args, call: (override = {}) => buildNativeSaveGraph({...args, ...override}, workspace),
     unchanged() {
       assert.deepEqual(fs.readFileSync(mapPath), source);
-      assert.deepEqual(fs.readFileSync(witnessMapPath), source);
+      assert.deepEqual(fs.readFileSync(witnessMapPath), witness);
     }, noOutput: () => assert.equal(fs.existsSync(path.join(workspace, 'scenes')), false)};
 }
 
@@ -34,6 +34,61 @@ test('native save build rejects a stale target before publishing any files', t =
   assert.throws(() => fixture.call({sourceSha256: '0'.repeat(64)}), {code: 'NATIVE_SAVE_BUILD_STALE'});
   fixture.unchanged();
   fixture.noOutput();
+});
+
+test('native save build requires cross-level opt-in and preserves the target level and slot length', t => {
+  const {target, witness, witnessLevelIdentity} = crossLevelSaveBuild();
+  const fixture = setup(t, target, stockSaveBuild(), witness);
+  assert.throws(() => fixture.call(), {code: 'NATIVE_SAVE_BUILD_CONTEXT_MISMATCH'});
+  assert.throws(() => fixture.call({witnessLevelIdentity: ids.level}), {code: 'NATIVE_SAVE_BUILD_CONTEXT_MISMATCH'});
+  assert.throws(() => fixture.call({witnessLevelIdentity: String(Number(ids.level) + 2)}), {code: 'NATIVE_SAVE_BUILD_CONTEXT_MISMATCH'});
+  fixture.noOutput();
+  const built = fixture.call({witnessLevelIdentity});
+  assert.equal(built.levelIdentity, ids.level);
+  assert.equal(built.witnessLevelIdentity, witnessLevelIdentity);
+  assert.equal(built.verification.officialImport, 'unknown');
+  const output = container(fs.readFileSync(built.mapPath)), before = container(target);
+  assert.equal(one(output, 1, 0), BigInt(ids.level));
+  assert.deepEqual(graphSlot(output, ids.target).withGraph(Buffer.alloc(0)), graphSlot(before, ids.target).withGraph(Buffer.alloc(0)));
+  assert.deepEqual(fixture.call({witnessLevelIdentity}), built);
+  fixture.unchanged();
+});
+
+test('native save build rejects copied witness references and changed cross-level registration bytes', t => {
+  const stock = stockSaveBuild();
+  const referenceCases = [Number(ids.level) + 1, ids.witness, ids.player, ids.structure].map(foreignId => ({foreignId}));
+  for (const scenario of [...referenceCases, {scalarCollision: true}]) {
+    const profile = crossLevelSaveBuild(scenario);
+    const fixture = setup(t, profile.target, stock, profile.witness);
+    assert.throws(() => fixture.call({witnessLevelIdentity: profile.witnessLevelIdentity}),
+      {code: 'NATIVE_SAVE_BUILD_WITNESS_REFERENCE'});
+    fixture.noOutput();
+    fixture.unchanged();
+  }
+  const {target, witness, witnessLevelIdentity} = crossLevelSaveBuild();
+  const root = container(witness);
+  const tab = fields(one(root, 6)).find(row => row.id === 1 && one(row.data, 1, 0) === 31n);
+  const alteredTab = field(1, 2, Buffer.concat([tab.data, field(1900, 0, 1)]));
+  const registry = Buffer.concat(fields(one(root, 6)).map(row => row.raw.equals(tab.raw) ? alteredTab : row.raw));
+  const changed = wrap(witness, replace(root, 6, 2, registry));
+  const drift = setup(t, target, stock, changed);
+  assert.throws(() => drift.call({witnessLevelIdentity}), {code: 'NATIVE_SAVE_BUILD_CONTEXT_MISMATCH'});
+  drift.noOutput();
+  drift.unchanged();
+  const outOfRange = crossLevelSaveBuild({witnessLength: 3});
+  const length = setup(t, outOfRange.target, stock, outOfRange.witness);
+  assert.throws(() => length.call({witnessLevelIdentity}), {code: 'NATIVE_SAVE_BUILD_CONTEXT_MISMATCH'});
+  length.noOutput();
+  length.unchanged();
+});
+
+test('cross-level native save build rejects an assembly literal that also retains an old witness link', t => {
+  const profile = crossLevelSaveBuild({assembleWitnessEdge: true});
+  const fixture = setup(t, profile.target, stockSaveBuild({token: 101}), profile.witness);
+  assert.throws(() => fixture.call({witnessLevelIdentity: profile.witnessLevelIdentity}),
+    {code: 'NATIVE_SAVE_BUILD_WITNESS_WIRING'});
+  fixture.noOutput();
+  fixture.unchanged();
 });
 
 test('native save build keeps unknown affiliations and stock dataflow in a new player graph', t => {
