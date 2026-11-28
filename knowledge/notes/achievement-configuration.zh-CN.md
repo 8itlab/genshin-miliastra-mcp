@@ -62,6 +62,45 @@
 
 独立实验关卡 `1073742009` 的受控 `0001` 到 `0002` 见证中，序号 `3` 的副本 SHA-256 为 `66c38e3b25e3a9a9f8023f3d64fcab706e75aef5919d394ea36baadeb6f7b645`，成就域与官方后件相同，输出的其它根字段与目标前件相同。相同输入和已存在该记录的目标均通过幂等验证。之后把序号 `3` 的描述改为 `EXP desc` 的真实保存作为目标时返回 `ISSUED_ACHIEVEMENT_SERIAL_CONFLICT`。
 
+### 在节点图中绑定普通成就
+
+`write_graphs` 接受可选的顶层 `achievementBindings`。它把业务键绑定到 `CNRELWin7.2.0` GIL 上已登记的普通成就序号。使用 `scene_inspect_achievements` 获取当前 `sourceSha256`、`levelIdentity` 和普通成就序号，或复用 `scene_apply_achievements` 的 `mapping` 回执。声明本批次实际使用的键即可。新增图槽或改过 GIL 后，先重新读回，再绑定当前输入哈希。
+
+把下面的字段与原有 `mapPath`、`graphs` 一起提交。
+
+```json
+{
+  "achievementBindings": {
+    "sourceSha256": "<输入 GIL SHA-256>",
+    "levelIdentity": "1073742009",
+    "configVersion": "probe-v1",
+    "serials": [{"key": "probe.first", "serial": 2}, {"key": "probe.second", "serial": 3}]
+  }
+}
+```
+
+在完整 Genshin-TS 源码中，将 `achievementSerial('业务键')` 直接放在三个普通成就方法的第二个参数位置。图须通过 `genshin-ts/runtime/core` 导入的 `g.server(...)` 声明，并在 `.on(...)` 或 `.onSignal(...)` 的内联回调里使用其第二个参数调用节点。支持导入别名、链式注册、`const` 图变量和嵌套回调捕获同一参数。编译前会把这个占位替换为已登记的整数。
+
+```ts
+import { g } from 'genshin-ts/runtime/core';
+
+g.server({ id: 1073741825, name: '_GSTS_EXP_Achievement' })
+  .on('whenUiControlGroupIsTriggered', (event, f) => {
+    const player = event.eventSourceEntity;
+    f.setAchievementProgressTally(player, achievementSerial('probe.first'), 2n);
+    f.changeAchievementProgressTally(player, achievementSerial('probe.second'), 1n);
+    if (f.queryIfAchievementIsCompleted(player, achievementSerial('probe.first'))) {
+      f.printString('First achievement complete');
+    }
+  });
+```
+
+启用绑定后，工具检查每个成就节点的业务键及编译后的整数序号针脚。未知键、未使用的声明、未登记序号、直接整数、运行时序号或重复图 ID 均会拒绝。整个图批次通过检查后才会写出副本。下一批使用同一组键时，可以直接传入回执里的 `mapPath` 和更新哈希后的 `achievementBindings`。若下一批使用其中一部分键，将 `serials` 缩减到实际使用的键。`achievementBindingVerification` 保留本次输入和输出哈希以及逐图节点证据。省略 `achievementBindings` 时，普通 Genshin-TS 调用沿用现有行为。回执只覆盖静态 GIL 读回，官方导入与运行仍待独立实测。
+
+```sh
+MILIASTRA_ALLOW_LIVE_WRITE=0 node scripts/dev/mcp_cli.mjs call write_graphs args.json
+```
+
 ```sh
 npm ci
 npm run build:core

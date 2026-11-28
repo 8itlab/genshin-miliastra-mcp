@@ -69,6 +69,17 @@ export function inspectBytes(bytes) {
     warnings:graphs.length?[]:[{code:'MISSING_GRAPH',message:'Create and save a server entity node graph named _GSTS_MCP_Test in the editor, and attach it to the stage entity.'}]};
 }
 export function inspectFile(file) { return {path:file,modifiedAt:fs.statSync(file).mtime.toISOString(),...inspectBytes(fs.readFileSync(file))}; }
+export function readSavedGraphs(bytes, ids) {
+  const payload=bytes.subarray(20,-4),fields=[];
+  parseMessage(payload,0,payload.length,0,0,0,0,0,0,0,fields);
+  const index=buildNodeGraphFieldIndex(payload,fields);
+  return new Map(ids.map(id=>{
+    const matches=index.get(id);
+    if(matches?.length!==1)fail('GRAPH_READBACK_MISMATCH','Expected one written graph in the GIL.',{graphId:id});
+    const {dataStart,dataEnd}=matches[0].field;
+    return [id,payload.subarray(dataStart,dataEnd)];
+  }));
+}
 export function inspectGia(bytes) {
   const proto=loadGiaProto();
   const graph=loadGiaGraph(bytes,proto.rootMessage,proto.nodeGraphMessage);

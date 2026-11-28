@@ -4,17 +4,21 @@ import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { applySaveConfig, inspectSaveConfig, validateSaveConfig } from './scene/save-config.mjs';
 import { compareNativeSaveUpgrade } from './scene/native-save-upgrade.mjs';
 import { copyNativeSaveGraph } from './scene/native-save-graph.mjs';
 import { buildNativeSaveGraph } from './scene/native-save-build.mjs';
 import { copyNativeSaveRegistration, copyNativeSaveRegistrationSchema } from './scene/native-save-registration.mjs';
-import { assertIsolatedSaveWorkspace } from './scene/save-copy.mjs';
-import { sha, fail, packageRoot, inspectBytes, inspectFile, inspectGia, inject } from './adapter.mjs';
+import { assertIsolatedSaveWorkspace, publishVerifiedSaveCopy } from './scene/save-copy.mjs';
+import { sha, fail, packageRoot, inspectBytes, inspectFile, inspectGia, inject, readSavedGraphs } from './adapter.mjs';
 import { inspectEditorConnection } from './editor-connection.mjs';
 import { inspectCompiledAssetText } from './compiled-text-check.mjs';
 import { applyAchievements, inspectAchievements } from './scene/achievements.mjs';
+import { prepareAchievementGraphBindings, verifyAchievementGraphBindings } from './scene/achievement-graph-bindings.mjs';
 import { copyIssuedAchievements, issuedAchievementTransferSchema } from './scene/issued-achievement-transfer.mjs';
+import { container, fields } from './scene/wire.mjs';
+import { signalDeclarationFaults } from './scene-save.mjs';
 
 export const ROOT=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 // Where the pinned dependencies are. In a source checkout that is node_modules of this folder; installed from npm
@@ -218,9 +222,9 @@ export class Service {
   // when anything at all went wrong: the caller then builds them one by one, which names the graph at fault and gives
   // its errors as before. The compiler shakes the node positions at random, so two builds of one source never have the
   // same bytes; everything else in them is the same.
-  async compileTogether(sources) {
-    if(sources.length<2)return null;
-    const dir=path.join(this.workspace,'batch-'+Date.now().toString(36)+'-'+randomUUID().slice(0,8)),file=i=>'g'+String(i).padStart(3,'0');
+  async compileTogether(sources,{workspace=this.workspace,requireComplete=false}={}) {
+    if(sources.length<2&&!requireComplete)return null;
+    const dir=path.join(workspace,'batch-'+Date.now().toString(36)+'-'+randomUUID().slice(0,8)),file=i=>'g'+String(i).padStart(3,'0');
     try{
       fs.mkdirSync(path.join(dir,'src'),{recursive:true});
       fs.symlinkSync(MODULES,path.join(dir,'node_modules'),process.platform==='win32'?'junction':'dir');
@@ -228,15 +232,75 @@ export class Service {
       const base=path.join(packageRoot,'configs','tsconfig','base.json');
       writeJson(path.join(dir,'tsconfig.json'),{extends:base,compilerOptions:{noEmit:true},include:['src/**/*.ts']});
       const checked=await runNode([path.join(MODULES,'typescript','bin','tsc'),'-p',path.join(dir,'tsconfig.json'),'--pretty','false'],dir);
-      if(checked.exitCode!==0)return null;
+      if(checked.exitCode!==0)fail('ACHIEVEMENT_GRAPH_BUILD_FAILED','The graph batch failed type-checking.',
+        {stage:'typecheck',...checked});
       writeJson(path.join(dir,'tsconfig.json'),{extends:base,include:['src/**/*.ts']});
       fs.writeFileSync(path.join(dir,'gsts.config.ts'),"export default { compileRoot: '.', entries: ['./src'], outDir: './dist', lang: 'en-US' }\n");
       const result=await runNode([path.join(packageRoot,'bin','gsts.mjs'),'-c',path.join(dir,'gsts.config.ts'),'--noinject'],dir);
       fs.writeFileSync(path.join(dir,'compile.log'),result.output);
-      if(result.exitCode!==0||!exists(path.join(dir,'dist')))return null;
+      if(result.exitCode!==0||!exists(path.join(dir,'dist')))fail('ACHIEVEMENT_GRAPH_BUILD_FAILED',
+        'The compiler did not emit the complete graph batch.',{stage:'compile',...result});
       const made=files(path.join(dir,'dist')).filter(p=>p.endsWith('.gia')),out=sources.map((_,i)=>made.find(p=>path.basename(p)===file(i)+'.gia'));
-      return made.length===sources.length&&out.every(Boolean)?out:null;
-    }catch{return null;}
+      if(made.length!==sources.length||!out.every(Boolean))fail('ACHIEVEMENT_GRAPH_BUILD_FAILED',
+        'Expected one compiled GIA for every source in the batch.',{stage:'artifacts',expected:sources.length,actual:made.length,...result});
+      return out;
+    }catch(error){
+      if(!requireComplete)return null;
+      if(error.code==='ACHIEVEMENT_GRAPH_BUILD_FAILED')throw error;
+      fail('ACHIEVEMENT_GRAPH_BUILD_FAILED','Could not compile the graph batch.',{stage:'compiler',reason:error.message});
+    }
+  }
+  async writeAchievementGraphs({mapPath,graphs,achievementBindings}) {
+    const source=this.assertRead(mapPath),original=fs.readFileSync(source);
+    const prepared=prepareAchievementGraphBindings({mapPath:source,mapBytes:original,mapping:achievementBindings,graphs});
+    const workspace=assertIsolatedSaveWorkspace(this.workspace),before=inspectBytes(original);
+    for(const {graphId,code} of prepared.graphs){
+      const matches=before.graphs.filter(graph=>graph.id===graphId);
+      if(matches.length!==1)fail('MISSING_GRAPH','Expected exactly one target graph in the destination.',{graphId,matches:matches.length});
+      if(!matches[0].writable)fail('UNSAFE_TARGET','Target is non-empty and not managed by _GSTS.',{graph:matches[0]});
+      const faults=signalDeclarationFaults({mapPath:source,mapBytes:original,code});
+      if(faults.length)fail('SIGNAL_PARAMETERS_DIFFER',faults[0].problem,{graphId,signals:faults});
+    }
+    const scratch=fs.mkdtempSync(path.join(workspace,'.achievement-graph-build-'));
+    let compiled;
+    try{
+      const gias=await this.compileTogether(prepared.graphs,{workspace:scratch,requireComplete:true});
+      compiled=prepared.graphs.map((graph,index)=>{
+        const {graphId,code,bindings}=graph,gia=fs.readFileSync(gias[index]);
+        const proof=verifyAchievementGraphBindings({gia,graphId,bindings});
+        const {limits,warnings}=this.graphReport(gia,code,graphId,'achievement-graph-'+index);
+        return {gia,graphId,bindings,limits,warnings,proof};
+      });
+    }finally{
+      if(fs.realpathSync(scratch)!==scratch)fail('INVALID_WORKSPACE','The achievement graph build workspace changed.');
+      fs.rmSync(scratch,{recursive:true,force:true});
+    }
+    const bytes=compiled.reduce((current,{gia,graphId})=>inject(current,gia,graphId),original);
+    const savedGraphs=readSavedGraphs(bytes,compiled.map(({graphId})=>graphId));
+    const verified=compiled.map(({graphId,bindings,proof})=>{
+      const readback=verifyAchievementGraphBindings({graphBytes:savedGraphs.get(graphId),graphId,bindings});
+      if(!isDeepStrictEqual(readback,proof))fail('ACHIEVEMENT_GRAPH_READBACK_MISMATCH',
+        'The written graph achievement pins differ from the compiled pins.',{graphId});
+      return readback;
+    });
+    const outsideGraphs=save=>fields(container(save)).filter(part=>part.id!==10).map(part=>part.raw);
+    if(!isDeepStrictEqual(outsideGraphs(original),outsideGraphs(bytes)))
+      fail('ACHIEVEMENT_GRAPH_READBACK_MISMATCH','The graph write altered the level outside its graph library.');
+    const outputSha256=sha(bytes);
+    const written=compiled.map(({graphId,limits,warnings})=>({graphId,limits,warnings}));
+    return publishVerifiedSaveCopy({workspace,bytes,outputSha256,basename:'achievement-graphs',errorPrefix:'ACHIEVEMENT_GRAPH',
+      verify:(output,staged)=>{
+        let current;
+        try{if(this.assertRead(mapPath)===source)current=fs.readFileSync(source);}catch{}
+        if(!current?.equals(original))fail('ACHIEVEMENT_GRAPH_TARGET_CHANGED','The target GIL changed after achievement binding.',{mapPath:source});
+        if(exists(output)&&fs.realpathSync(output)===source)
+          fail('ACHIEVEMENT_GRAPH_OUTPUT_CONFLICT','The bound graph output must be separate from its source.',{mapPath:output});
+        if(sha(staged)!==outputSha256)fail('ACHIEVEMENT_GRAPH_READBACK_MISMATCH','The staged GIL differs from the verified graph write.');
+        return {mapPath:output,written,
+          achievementBindings:{...achievementBindings,sourceSha256:outputSha256},
+          achievementBindingVerification:{status:'static-readback-verified',sourceSha256:prepared.sourceSha256,outputSha256,graphs:verified,
+            officialImport:'unknown',runtime:'unknown'}};
+      }});
   }
   // The graphs compileTogether made, put into one copy of the save in a single pass: one after another in memory, the
   // copy written once. (Through a project each, every graph read, checked and wrote the whole save several times: two

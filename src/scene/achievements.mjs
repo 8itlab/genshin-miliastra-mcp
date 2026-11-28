@@ -146,6 +146,12 @@ export function inspectAchievements({mapPath}) {
 export {inspectBytes as inspectAchievementBytes};
 
 const stableKey = z.string().min(1).max(100).regex(/^\S+$/u);
+export const achievementMappingSchema = z.object({
+  sourceSha256: z.string().regex(/^[0-9a-f]{64}$/),
+  levelIdentity: z.string().regex(/^[1-9]\d*$/),
+  configVersion: stableKey,
+  serials: z.array(z.object({key: stableKey, serial: z.number().int().positive().safe()}).strict()).min(1),
+}).strict();
 const validText = value => value.isWellFormed() && !/[\p{Cc}]/u.test(value);
 const definitionSchema = z.object({
   key: stableKey,
@@ -158,12 +164,7 @@ const definitionSchema = z.object({
 export const achievementApplySchema = z.object({
   mapPath: z.string().min(1),
   testCopyConfirmed: z.literal(true),
-  mapping: z.object({
-    sourceSha256: z.string().regex(/^[0-9a-f]{64}$/),
-    levelIdentity: z.string().regex(/^[1-9]\d*$/),
-    configVersion: stableKey,
-    serials: z.array(z.object({key: stableKey, serial: z.number().int().positive().safe()}).strict()).min(1),
-  }).strict(),
+  mapping: achievementMappingSchema,
   definitions: z.array(definitionSchema).min(1),
   outputName: z.string().regex(/^[A-Za-z0-9_-]{1,60}$/).optional(),
 }).strict();

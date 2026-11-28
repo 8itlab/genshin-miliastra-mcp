@@ -1699,13 +1699,13 @@ export const signalWords=type=>SIGNAL_TYPES[type]?{ts:SIGNAL_TYPES[type].ts,lua:
 // What a graph source declares with defineSignal, against what the save's signals carry: the values travel by their
 // place, so a declaration with other types or another count reads the wrong pins (and the compiler takes any). The
 // name client:NAME is the signal NAME sent to client scripts, whose first value is the player. Nothing when all agree.
-export function signalDeclarationFaults({mapPath,code}){
+export function signalDeclarationFaults({mapPath,mapBytes,code}){
   let have=null;const faults=[];
   // Comments are not code: a declaration quoted in one is not looked at.
   code=code.replace(/\/\*[\s\S]*?\*\//g,' ').replace(/(^|[^:'"`\\])\/\/[^\n]*/g,'$1');
   for(const m of code.matchAll(/defineSignal\s*\(\s*(['"])([^'"]+)\1\s*,\s*\[([\s\S]*?)\]\s*(?:as\s+const\s*)?\)/g)){
     const toScripts=/^client:/.test(m[2]),name=m[2].replace(/^client:/,''),declared=[...m[3].matchAll(/\[\s*(['"])([^'"]*)\1\s*,\s*(['"])([^'"]*)\3\s*\]/g)].map(x=>({name:x[2],type:x[4]}));
-    have??=listSignals({mapPath});
+    have??=listSignals({mapPath,mapBytes});
     if(!have.signals.includes(name)){faults.push({signal:m[2],problem:'The save has no signal "'+name+'": scene_add_signal defines it.',signals:have.signals});continue;}
     const carried=have.parameters?.[name]??[],expected=[...(toScripts?['entity']:[]),...carried.map(p=>SIGNAL_TYPES[p.type]?.ts??'unknown')],got=declared.map(p=>p.type);
     if(expected.length!==got.length||expected.some((t,i)=>t!==got[i]))faults.push({signal:m[2],problem:'The declaration gives '+(got.length?got.join(', '):'no parameters')+'; the signal in the save carries '+(carried.length?carried.map(p=>p.name+' ('+p.type+')').join(', '):'nothing')+(toScripts?', and a signal to client scripts has the player before them':'')+'. The values travel by their place: declare them in this order with these types.',
@@ -1764,9 +1764,9 @@ function signalState(root){
   const carried=register?fields(register.data).filter(f=>f.id===3&&f.wire===2).map(f=>fields(f.data).filter(x=>x.id===4&&x.wire===2).map(x=>({name:fields(x.data).find(y=>y.id===1&&y.wire===2)?.data.toString('utf8')??'',type:codes.get(varintOf(x.data,2))??'unknown'}))):[];
   return {parts,ids,serial,register,names,carried};
 }
-export function listSignals({mapPath}){
+export function listSignals({mapPath,mapBytes}){
   const file=resolve(mapPath);
-  const state=signalState(container(fs.readFileSync(file))),parameters=Object.fromEntries(state.names.map((n,i)=>[n,state.carried[i]]).filter(([,list])=>list?.length));
+  const state=signalState(container(mapBytes??fs.readFileSync(file))),parameters=Object.fromEntries(state.names.map((n,i)=>[n,state.carried[i]]).filter(([,list])=>list?.length));
   return {mapPath:file,signals:state.names,...(Object.keys(parameters).length?{parameters}:{}),
     note:'A server graph sends one with f.sendSignal(\'name\') and hears it with .onSignal(\'name\', (evt, f) => {...}) on any entity; every graph that listens runs.'};
 }
