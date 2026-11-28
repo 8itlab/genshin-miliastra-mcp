@@ -15,6 +15,11 @@ const defaultFields=new Map([[2,12],[3,13],[4,14],[5,15],[6,16],[8,18]]);
 const utf8=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
 const capacity={status:'unknown',documentedLimit:10000,observedUsage:null,unit:null};
 const cn72EditorVersion='CNRELWin7.2.0';
+const limitsGuides=[
+  'https://act.mihoyo.com/ys/ugc/tutorial/detail/mh74ae9fsg8i',
+  'https://act.mihoyo.com/ys/ugc/tutorial/detail/mhzcw29qjjma',
+];
+const firstSlotChip=Buffer.from('1_chip_1');
 const observedOuterLengths=[1,2];
 const name=z.string().min(1).refine(s=>s.trim()===s&&!s.includes('\0'),'Use a non-blank name without surrounding whitespace or NUL.');
 const id=z.number().int().min(1).max(0xffffffff);
@@ -219,20 +224,43 @@ function linkableIntegerStructure(structure){
     Object.values(server).every(ids=>ids.length===1);
 }
 
-// This recognizes the one slot captured in CN 7.2, including its native chip identity.
+function observedTemplateFlag(record,body){
+  if(record.some(part=>![1,2].includes(part.id))||body.some(part=>![1,2,501].includes(part.id)))return null;
+  const flag=optional(body,1,0);
+  return flag===undefined?false:flag===1n?true:null;
+}
+
+function readFirstSlot(slot,structures){
+  const outerLength=number(optional(slot,3,0));
+  if(slot.length!==4||optional(slot,1,0)!==1n||!optional(slot,4,2)?.equals(firstSlotChip)||outerLength<1)return null;
+  const ref=fields(optional(slot,2,2));
+  if(ref.length===0)return outerLength===1?{outerLength,entries:[]}:null;
+  if(ref.length!==2||optional(ref,1,0)!==1n)return null;
+  const structId=number(optional(ref,2,0)),structure=structures.get(structId);
+  if(!linkableIntegerStructure(structure))return null;
+  return {outerLength,entries:[{structure:structure.name,structId,outerLength}]};
+}
+
+// Template configuration and writes still require the captured single slot and one of the sampled lengths.
 function readTemplateDetails(record,body,structures){
   try{
-    if(record.some(part=>![1,2].includes(part.id))||body.some(part=>![1,2,501].includes(part.id)))return null;
-    const flag=optional(body,1,0);
-    if(flag!==undefined&&flag!==1n)return null;
-    const slot=fields(optional(body,2,2)),outerLength=number(optional(slot,3,0));
-    if(slot.length!==4||optional(slot,1,0)!==1n||text(optional(slot,4,2))!=='1_chip_1'||!observedOuterLengths.includes(outerLength))return null;
-    const ref=fields(optional(slot,2,2)),enabled=flag===1n;
-    if(ref.length===0)return outerLength===1?{enabled,entries:[]}:null;
-    if(ref.length!==2||optional(ref,1,0)!==1n)return null;
-    const structId=number(optional(ref,2,0)),structure=structures.get(structId);
-    if(!linkableIntegerStructure(structure))return null;
-    return {enabled,entries:[{structure:structure.name,structId,outerLength}]};
+    const enabled=observedTemplateFlag(record,body);
+    if(enabled===null)return null;
+    const slot=readFirstSlot(fields(optional(body,2,2)),structures);
+    return slot&&observedOuterLengths.includes(slot.outerLength)?{enabled,entries:slot.entries}:null;
+  }catch{return null;}
+}
+
+// An exact first-chip identity supports a length audit, even if the remaining chips are unreadable.
+function inspectLimitSlots(record,structures){
+  try{
+    const body=sub(record,2);
+    if(observedTemplateFlag(record,body)===null)return null;
+    const slots=wireFields(body,2,2).map(part=>fields(part.data));
+    const first=slots.filter(slot=>optional(slot,1,0)===1n||optional(slot,4,2)?.equals(firstSlotChip));
+    if(first.length!==1)return null;
+    const observed=readFirstSlot(first[0],structures);
+    return observed?{complete:slots.length===1,entries:observed.entries}:null;
   }catch{return null;}
 }
 
@@ -246,8 +274,9 @@ function readTemplateIdentity(parts,registered,editorVersion,structures){
 }
 
 // Fingerprint wire records for comparing consecutive editor exports without exposing their contents.
-function inspectSaveLibrary(root,editorVersion,structures,issues){
+function inspectSaveLibrary(root,editorVersion,structures,limitStructures,issues){
   const templates=[];
+  const limitSlots=new Map();
   const registered=readRegistration(root,31n,4400n,'UNSUPPORTED_SAVE_TEMPLATE_LIBRARY',issues,true);
   let unreadableRecords=false;
   const saveSections=root.filter(f=>f.id===31);
@@ -258,7 +287,11 @@ function inspectSaveLibrary(root,editorVersion,structures,issues){
       try{
         if(nested===null)throw new Error('Expected a template record message.');
         const observedLayout=saveSections.length===1&&parts.length===1;
-        templates.push(readTemplateIdentity(nested,registered,observedLayout?editorVersion:null,structures));
+        const template=readTemplateIdentity(nested,registered,observedLayout?editorVersion:null,structures);
+        templates.push(template);
+        if(editorVersion===cn72EditorVersion&&template.libraryRegistered===true){
+          limitSlots.set(template.templateId,inspectLimitSlots(nested,limitStructures));
+        }
       }catch(error){
         unreadableRecords=true;
         issues.push({code:'UNSUPPORTED_SAVE_TEMPLATE_RECORD',sectionIndex,index,reason:error.message});
@@ -278,7 +311,7 @@ function inspectSaveLibrary(root,editorVersion,structures,issues){
   const unresolved=unsupported||unreadableRecords||unknownTemplateLayout||duplicateIds||orphanRegistration;
   const templateStatus=unresolved?'unknown':templates.length?'observed':'absent';
   const enabledTemplateId=templateStatus==='observed'&&templates[0]?.enabled===true?templates[0].templateId:null;
-  return {templates,templateStatus,templateRecordCount,enabledTemplateId,
+  return {templates,templateStatus,templateRecordCount,enabledTemplateId,limitSlots,registered,
     saveLibrary:{status:unsupported?'unknown':sections.length?'observed':'absent',sections}};
 }
 
@@ -286,13 +319,51 @@ function editorVersionOf(root){
   try{return text(optional(sub(root,29),1,2))||null;}catch{return null;}
 }
 
+function unambiguousRows(rows,key){
+  const counts=new Map();
+  for(const row of rows)counts.set(row[key],(counts.get(row[key])??0)+1);
+  return rows.filter(row=>counts.get(row[key])===1);
+}
+
+function measureLimit(limit,observed,lower=0){
+  const knownLowerBound=observed??(lower>0?lower:null);
+  const status=knownLowerBound!==null&&knownLowerBound>limit?'exceeds-limit':observed===null?'unknown':'within-limit';
+  return {status,limit,observed,knownLowerBound};
+}
+
+function summarizeLimits(checks,complete=true){
+  if(checks.some(check=>check.status==='exceeds-limit'))return 'exceeds-limit';
+  return complete&&checks.every(check=>check.status==='within-limit')?'within-limit':'unknown';
+}
+
+function configurationLimitsOf(editorVersion,structureRows,structureComplete,templateEvidence){
+  const cn72=editorVersion===cn72EditorVersion;
+  const structureCount=measureLimit(999,cn72&&structureComplete?structureRows.length:null,cn72?structureRows.length:0);
+  const members=cn72?structureRows.filter(row=>row.native).map(row=>({structId:row.structId,...measureLimit(50,row.fields.length)})):[];
+  const membersPerStructure={limit:50,status:summarizeLimits(members,cn72&&structureComplete&&members.length===structureRows.length),observations:members};
+
+  const templates=cn72?unambiguousRows(templateEvidence.templates,'templateId').filter(row=>row.libraryRegistered===true):[];
+  const allTemplates=cn72&&templateEvidence.saveLibrary.status==='observed'&&templateEvidence.templateStatus!=='unknown'&&
+    templates.length===templateEvidence.templateRecordCount&&templates.length===templateEvidence.registered?.size;
+  const templateCount=measureLimit(10,allTemplates?templates.length:null,templates.length);
+  const slots=templates.map(({templateId})=>({templateId,details:templateEvidence.limitSlots.get(templateId)}));
+  const entries=slots.map(({templateId,details})=>({templateId,...measureLimit(100,details?.complete?details.entries.length:null,details?.entries.length)}));
+  const lengths=slots.flatMap(({templateId,details})=>(details?.entries??[]).map(row=>({templateId,structId:row.structId,...measureLimit(200,row.outerLength)})));
+  const structuresPerTemplate={limit:100,status:summarizeLimits(entries,allTemplates),observations:entries};
+  const outerLength={limit:200,status:summarizeLimits(lengths,allTemplates&&slots.every(row=>row.details?.complete)),observations:lengths};
+  return {status:summarizeLimits([structureCount,templateCount,membersPerStructure,structuresPerTemplate,outerLength]),
+    scope:'offline-configuration-counts',editorVersion,officialGuides:[...limitsGuides],structureCount,templateCount,membersPerStructure,structuresPerTemplate,outerLength};
+}
+
 export function inspectSaveConfigBytes(mapPath,bytes){
   const payload=container(bytes);
   if(bytes.readUInt32BE(12)!==2)throw new Error('Container is not a GIL level.');
-  const root=fields(payload),graphLibrary=fields(optional(root,10,2));
+  const root=fields(payload),graphLibraryBytes=optional(root,10,2);
+  const graphLibrary=graphLibraryBytes===undefined?[]:fields(graphLibraryBytes);
   const editorVersion=editorVersionOf(root),cn72=editorVersion===cn72EditorVersion;
 
   const issues=[],records=[];
+  if(graphLibraryBytes===undefined)issues.push({code:'UNSUPPORTED_STRUCTURE_LIBRARY_LAYOUT',path:'f10'});
   wireFields(graphLibrary,6,2).forEach((record,index)=>{
     try{records.push(readStructure(record.data));}catch(error){
       issues.push({code:'UNSUPPORTED_STRUCTURE_RECORD',index,reason:error.message});
@@ -332,11 +403,18 @@ export function inspectSaveConfigBytes(mapPath,bytes){
     return {...row,libraryRegistered:registered?registered.has(row.structId):null,nodeReferences,nodeReferencesByGraphType,nodeReferenceStatus};
   });
   const structuresById=new Map(structureStatus==='observed'?structures.map(row=>[row.structId,row]):[]);
-  const {templates,templateStatus,templateRecordCount,enabledTemplateId,saveLibrary}=inspectSaveLibrary(root,editorVersion,structuresById,issues);
+  const structureRows=unambiguousRows(records,'structId');
+  const nativeStructureIds=new Set(structureRows.filter(row=>row.native).map(row=>row.structId));
+  const structureComplete=graphLibraryBytes!==undefined&&structureStatus==='observed'&&registered!==null&&
+    nativeStructureIds.size===registered.size&&[...nativeStructureIds].every(structId=>registered.has(structId));
+  const limitStructures=new Map(structures.filter(row=>nativeStructureIds.has(row.structId)).map(row=>[row.structId,row]));
+  const templateEvidence=inspectSaveLibrary(root,editorVersion,structuresById,limitStructures,issues);
+  const {templates,templateStatus,templateRecordCount,enabledTemplateId,saveLibrary}=templateEvidence;
+  const configurationLimits=configurationLimitsOf(editorVersion,structureRows,structureComplete,templateEvidence);
   const mapId=optional(root,1,0)?.toString()??null,mapName=optional(root,2,2);
   return {mapPath,mapId,mapName:mapName?text(mapName):null,editorVersion,structures,structureStatus,templates,
     templateStatus,enabledTemplateId,
-    capacity:{...capacity},issues,evidence:{kind:'offline-gil',decoderVersion:4,gilSchema:bytes.readUInt32BE(4),
+    configurationLimits,capacity:{...capacity},issues,evidence:{kind:'offline-gil',decoderVersion:4,gilSchema:bytes.readUInt32BE(4),
       fileSha256:sha(bytes),templateRecordCount,saveLibrary,officialImport:'unknown',persistence:'unknown'}};
 }
 
@@ -345,6 +423,12 @@ export function inspectSaveConfig(args){
   try{return inspectSaveConfigBytes(mapPath,readMap(mapPath));}catch(error){
     if(error.code)throw error;
     fail('INVALID_GIL','Cannot read native save configuration in this level.',{mapPath,reason:error.message});
+  }
+}
+
+function requireStructureLibrary(config){
+  if(config.issues.some(issue=>issue.code==='UNSUPPORTED_STRUCTURE_LIBRARY_LAYOUT')){
+    fail('INVALID_GIL','Cannot read native save configuration in this level.',{mapPath:config.mapPath,reason:'Missing graph library field f10.'});
   }
 }
 
@@ -423,6 +507,7 @@ function compareTemplate(config,expected,checks){
 export function validateSaveConfig(args){
   const {mapPath,expected}=argumentsOf(validateSaveConfigSchema,args);
   const config=inspectSaveConfig({mapPath}),checks=[];
+  requireStructureLibrary(config);
   if(expected.structures!==undefined)compareStructures(config,expected.structures,checks);
   if(expected.template!==undefined)compareTemplate(config,expected.template,checks);
   const status=checks.some(c=>c.status==='mismatch')?'mismatch':checks.some(c=>c.status==='unknown')?'unknown':'verified';
@@ -473,6 +558,7 @@ export function applySaveConfig(args,workspace){
   if(sourceSha256!==mapping.sourceSha256)fail('SAVE_CONFIG_SOURCE_CHANGED','The mapping belongs to a different GIL revision.',{sourceSha256});
   let before;
   try{before=inspectSaveConfigBytes(file,bytes);}catch(error){fail('INVALID_GIL','Cannot read native save configuration in this level.',{mapPath:file,reason:error.message});}
+  requireStructureLibrary(before);
   if(before.mapId!==mapping.levelIdentity)fail('SAVE_CONFIG_LEVEL_MISMATCH','The mapping level identity does not match the GIL.',{levelIdentity:before.mapId});
   const desired=planTemplateEdit(before,template);
   const candidate=updateTemplate(bytes,before.templates[0],desired),outputSha256=sha(candidate);

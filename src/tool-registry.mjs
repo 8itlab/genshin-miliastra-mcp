@@ -14,6 +14,7 @@ import { issuedAchievementTransferSchema } from './scene/issued-achievement-tran
 import { copyNativeSaveRegistrationSchema } from './scene/native-save-registration.mjs';
 import { imageCatalog } from './scene/images.mjs';
 import { applySaveConfigSchema, inspectSaveConfigSchema, validateSaveConfigSchema } from './scene/save-config.mjs';
+import { compareNativeSaveUpgradeSchema } from './scene/native-save-upgrade.mjs';
 import { copyNativeSaveGraphSchema } from './scene/native-save-graph.mjs';
 import { listSceneEntities, removeEntities, listCameras, setCamera, listPrefabs, addPrefab, updatePrefab, addShapePrefab, previewShapes, listRespawnPoints, addRespawnPoint, setPlayerCount, setRevive, listFactions, setFactionHostility, getLevelSettings, setLevelSettings, getTerrain, setTerrain, addGraph, addCreatureSkill, listCreatureSkills, setCreatureLogic, addComponents, listComponents, addProgressBar, addTextBox, addImage, listInterface, addUnitStatus, listUnitStatuses, addEnvironment, listEnvironments, addLight, listClasses, setClass, addSignal, addCardSelector, SIGNAL_PARAMETER_TYPES, signalDeclarationFaults, listSignals, addGlobalTimer, listGlobalTimers, addTimerDisplay, listPresetPoints, addPresetPoint, setSpawn, addCurrency, listCurrencies, addSkill, listSkills, addItem, addShop, listItems, addButton } from './scene-save.mjs';
 import { setClientScript, listClientScripts, addClientUi, addClientTemplate, removeClient, checkClientScripts, getClientUi, CLIENT_SCRIPT_TYPES, CLIENT_FILL_SHAPES } from './scene-save.mjs';
@@ -579,6 +580,8 @@ register('scene_inspect_save_config','Read observed structures, local-save templ
   inspectSaveConfigSchema.shape,a=>service.inspectSaveConfig(a),true);
 register('scene_validate_save_config','Compare expected structure or local-save configuration with observed GIL evidence. Each check reports verified, mismatch or unknown. Read-only.',
   validateSaveConfigSchema.shape,a=>service.validateSaveConfig(a),true);
+register('scene_compare_native_save_upgrade','Compare native save configurations from two SHA-256-pinned GIL revisions of the same level. Reports unchanged configuration, documented additive changes, documented risk, or unknown. Read-only. Platform import, capacity and runtime persistence require separate verification.',
+  compareNativeSaveUpgradeSchema.shape,a=>service.compareNativeSaveUpgrade(a),true);
 register('scene_apply_save_config','Update the one already-registered CNRELWin7.2.0 template with a recognized slot. Set enabled, bind an unassigned entry to an existing registered one-integer structure, or change the bound length between 1 and 2. Publishes a workspace copy after static readback.',
   applySaveConfigSchema.shape,a=>service.applySaveConfig(a));
 register('scene_copy_native_save_registration','Copy an observed CNRELWin7.2.0 enabled single-slot native save registration from a pinned GIL donor into a compatible test GIL with no native save registration. Requires exact input hashes, declared identities and an isolated test-copy confirmation. Verifies the copied registration statically.',

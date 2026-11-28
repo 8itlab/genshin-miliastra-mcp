@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { applySaveConfig, inspectSaveConfig, validateSaveConfig } from './scene/save-config.mjs';
+import { compareNativeSaveUpgrade } from './scene/native-save-upgrade.mjs';
 import { copyNativeSaveGraph } from './scene/native-save-graph.mjs';
 import { buildNativeSaveGraph } from './scene/native-save-build.mjs';
 import { copyNativeSaveRegistration, copyNativeSaveRegistrationSchema } from './scene/native-save-registration.mjs';
@@ -325,6 +326,12 @@ export class Service {
   }
   validateSaveConfig({mapPath,expected}) {
     return validateSaveConfig({mapPath:this.assertRead(mapPath),expected});
+  }
+  compareNativeSaveUpgrade(args) {
+    const {previous,candidate}=args;
+    return compareNativeSaveUpgrade({...args,
+      previous:{...previous,mapPath:this.assertRead(previous.mapPath)},
+      candidate:{...candidate,mapPath:this.assertRead(candidate.mapPath)}});
   }
   applySaveConfig(args) {
     return applySaveConfig({...args,mapPath:this.assertRead(args.mapPath)},this.workspace);

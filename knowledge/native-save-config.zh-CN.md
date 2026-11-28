@@ -40,6 +40,28 @@ JS
 - `validateSaveConfig` 逐项返回 `verified`、`mismatch` 或 `unknown`。每个声明的结构体还须有库注册和三个各自唯一的结构体节点定义。任何已知不符时总状态为 `mismatch`，其余无法核对的声明为 `unknown`。`verified` 只覆盖调用的 GIL 与声明。`evidence.fileSha256` 是读取时的文件哈希，`officialImport` 与 `persistence` 为 `unknown`。
 - 声明校验拒绝未知字段类型、重复结构体名称或 ID、重复成员名称、错误默认值及超过已声明内层长度的默认列表。采用公开的结构体成员数 `50`、模板结构体条目数 `100`、外层长 `200`。参考 [编辑项范围限制](https://act.mihoyo.com/ys/ugc/tutorial/detail/mh74ae9fsg8i)。
 
+### 已公开的结构配置限额
+
+`inspectSaveConfig` 和 `validateSaveConfig` 返回独立的 `configurationLimits`。国服 `CNRELWin7.2.0` 的检查项为 `structureCount`（普通和原生结构体合计 `999`）、`templateCount`（`10`）、`membersPerStructure`（单结构体 `50`）、`structuresPerTemplate`（单模板 `100`）和 `outerLength`（单条保存列表 `200`）。[编辑项范围限制](https://act.mihoyo.com/ys/ugc/tutorial/detail/mh74ae9fsg8i) · [局内存档列表、长度与截断](https://act.mihoyo.com/ys/ugc/tutorial/detail/mhzcw29qjjma)
+
+`observed` 是完整可核对的数值，`knownLowerBound` 是可确认的下界。只有完整可读的空容器才返回总数 `0`。模板数量结合可读身份和 `4400` 注册，原生结构体的成员数量结合两份镜像及其成员计数。普通结构体计入总数，其成员的兼容布局尚待更多国服 7.2 样本确认。已识别的唯一首槽绑定可以报告其外层长度，未知多槽配置的总条目数保持 `unknown`。该版本之外的计数证据保持 `unknown`。
+
+`exceeds-limit` 表示至少有一条已证实的超限，其他项可同时为 `unknown`。`within-limit` 只在对应范围完整可读时返回。该字段独立于声明匹配的 `validateSaveConfig.status` 和数据量的 `capacity`。`capacity.observedUsage` 和 `capacity.unit` 均为 `null`。两个官方单槽对照分别读回外层长度 `1` 和 `2`；边界与超限来自隔离夹具。缺少图资源库 `f10` 时，检查工具保留可独立读取的限额，声明校验和写入拒绝该文件并返回 `INVALID_GIL`。写入沿用下节的单槽限制。
+
+## 局内存档升级对比
+
+`scene_compare_native_save_upgrade` 只读取上一个版本和候选版本。两份 GIL 必须位于工作区或已配置的存档根中，其内嵌关卡 ID 必须都与 `levelIdentity` 一致。先用 `scene_inspect_save_config` 获取各自的 `mapId` 和 `evidence.fileSha256`。用 MCP 调用，或在仓库中运行 `node scripts/dev/mcp_cli.mjs call scene_compare_native_save_upgrade upgrade-args.json`，传入相同的参数。
+
+```json
+{
+  "previous": {"mapPath": "previous.gil", "sourceSha256": "<旧版 SHA-256>"},
+  "candidate": {"mapPath": "candidate.gil", "sourceSha256": "<候选 SHA-256>"},
+  "levelIdentity": "1073742009"
+}
+```
+
+报告按模板、槽、结构体和成员列出可核对的变化。总状态为 `unchanged`、`documented_additive`、`documented_risk` 或 `unknown`。同一槽外层长度从 2 缩到 1 属于指南明确提示的风险。从 1 增到 2 或切换启用状态时，兼容性仍为 `unknown`。若新增成员符合指南，而升级后的节点定义缺少实证，报告会保留新增成员的发现，整体仍可为 `unknown`。官方导入、容量、运行和跨实例持久化仍需独立实测。[官方综合指南 · 局内存档升级](https://act.mihoyo.com/ys/ugc/tutorial/detail/mhzcw29qjjma)
+
 ## 写入隔离副本
 
 `scene_apply_save_config` 可以修改上述国服 7.2 单模板、单槽。先通过 `scene_inspect_save_config` 读取原件的 `evidence.fileSha256`、`mapId`、`templates[].templateId`。将这些值填到 `mapping.sourceSha256`、`mapping.levelIdentity`、`template.templateId`，并设置 `testCopyConfirmed: true`。可以提供 `template.enabled`、`template.entry` 或两者。不填 `enabled` 时保留开关。不填 `entry` 时保留原绑定和长度。
