@@ -4,6 +4,7 @@ import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { inspectSaveConfig, validateSaveConfig } from './scene/save-config.mjs';
 import { sha, fail, packageRoot, inspectBytes, inspectFile, inspectGia, inject } from './adapter.mjs';
 import { inspectEditorConnection } from './editor-connection.mjs';
 import { inspectCompiledAssetText } from './compiled-text-check.mjs';
@@ -297,6 +298,12 @@ export class Service {
     return {latestBuild:latest?readJson(path.join(dir,'builds',latest.buildId,'build.json')):null,
       latestApply:exists(path.join(dir,'latest-apply.json'))?readJson(path.join(dir,'latest-apply.json')):null,
       gameplay:{status:'not_run',reason:'This version does not control the editor or collect verified game execution results.'}};
+  }
+  inspectSaveConfig({mapPath}) {
+    return inspectSaveConfig({mapPath:this.assertRead(mapPath)});
+  }
+  validateSaveConfig({mapPath,expected}) {
+    return validateSaveConfig({mapPath:this.assertRead(mapPath),expected});
   }
   // What a server graph can call (nodes.d.ts) and listen to (events-payload.d.ts), parsed once into plain records.
   docIndex() {
