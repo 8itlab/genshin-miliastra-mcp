@@ -65,7 +65,7 @@ const reused = applyAchievements({...args, mapPath: output.mapPath, mapping: out
 console.log(output.mapPath, output.outputSha256, output.changes, reused.changes);
 ```
 
-运行 `bc22c307-6ef9-42ec-901c-a5a24ab12a7f` 的输出 SHA-256 为 `ac454f23181dffb6a9c08837206d3336f1f1bc734a80153be76cbfdae9df6a57`。复跑同一产物得到同 SHA-256 和空变更。`scripts/dev/savediff.mjs` 对照只显示序号 2 的名称和门槛字段改变。定向回归覆盖了未知字段逐字节保留、无域、错误容器种类、重复序号、批量、错误 SHA/身份、非法参数、既有输出冲突、重定向输出路径和原件不变。回执 `static-readback-verified` 限定于离线的真实编辑器样本副本读回。
+运行 `bc22c307-6ef9-42ec-901c-a5a24ab12a7f` 的输出 SHA-256 为 `ac454f23181dffb6a9c08837206d3336f1f1bc734a80153be76cbfdae9df6a57`。复跑同一产物得到同 SHA-256 和空变更。`scripts/dev/savediff.mjs` 对照只显示序号 2 的名称和门槛字段改变。定向回归覆盖了未知字段逐字节保留、无域、错误容器种类、重复序号、批量、错误 SHA/身份、非法参数、既有输出冲突、重定向输出路径和原件不变。另有并发同参重放和发布后进程退出回归，均复用同字节产物、清理同工作区暂存链接，拒绝工作区外的硬链接。回执 `static-readback-verified` 限定于离线的真实编辑器样本副本读回。
 
 ## 官方验证阻塞项
 

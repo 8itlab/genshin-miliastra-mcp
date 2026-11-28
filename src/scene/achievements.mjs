@@ -226,6 +226,33 @@ function isolatedSaveDirectory(workspace) {
   return directory;
 }
 
+// A successful exclusive link may be followed by a crash or a concurrent retry before staging is removed.
+function reusePublishedCopy(directory, output, bytes) {
+  const statOptions = {bigint: true, throwIfNoEntry: false};
+  const existing = fs.lstatSync(output, statOptions);
+  if (!existing?.isFile() || existing.nlink > 2n || !fs.readFileSync(output).equals(bytes)) return false;
+  const sameFile = stat => stat?.isFile() && stat.dev === existing.dev && stat.ino === existing.ino;
+  if (existing.nlink === 2n) {
+    for (const entry of fs.readdirSync(directory, {withFileTypes: true})) {
+      if (!entry.isDirectory() || !entry.name.startsWith('.achievements-')) continue;
+      const staging = path.join(directory, entry.name);
+      const candidate = path.join(staging, 'candidate.gil');
+      if (!sameFile(fs.lstatSync(candidate, statOptions))) continue;
+      // The second link is our prepared file in this workspace, rather than an alias outside it.
+      fs.rmSync(candidate, {force: true});
+      try {
+        fs.rmdirSync(staging);
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+      break;
+    }
+  }
+  // A different process may have completed the staging cleanup while we looked for the link.
+  const current = fs.lstatSync(output, statOptions);
+  return sameFile(current) && current.nlink === 1n;
+}
+
 function saveVerifiedCopy(workspace, outputName, bytes, outputSha, expected) {
   let staging;
   try {
@@ -244,8 +271,7 @@ function saveVerifiedCopy(workspace, outputName, bytes, outputSha, expected) {
       fs.linkSync(staged, output);
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
-      const existing = fs.lstatSync(output);
-      if (!existing.isFile() || existing.nlink !== 1 || !fs.readFileSync(output).equals(bytes)) {
+      if (!reusePublishedCopy(directory, output, bytes)) {
         fail('ACHIEVEMENT_OUTPUT_CONFLICT', 'A different file already occupies the output path.', {mapPath: output});
       }
     }

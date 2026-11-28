@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
+import {Worker} from 'node:worker_threads';
 import {applyAchievements, inspectAchievements} from '../src/scene/achievements.mjs';
 import {container, field, fields, one, replace, wrap} from '../src/scene/wire.mjs';
 
@@ -188,4 +189,73 @@ test('does not follow a redirected workspace output directory', t => {
   fs.symlinkSync(elsewhere, path.join(workspace, 'scenes'), 'junction');
   assert.throws(() => applyAchievements(updateArgs(), workspace), {code: 'INVALID_WORKSPACE'});
   assert.deepEqual(fs.readdirSync(elsewhere), []);
+});
+
+function publicationWorker(args, workspace, crash, barrier) {
+  return new Worker(`
+    const fs = require('node:fs');
+    const {parentPort, workerData} = require('node:worker_threads');
+    (async () => {
+      const {applyAchievements} = await import(workerData.moduleUrl);
+      const linkSync = fs.linkSync;
+      fs.linkSync = (source, target) => {
+        linkSync(source, target);
+        if (workerData.crash) process.exit(91);
+        parentPort.postMessage(target);
+        Atomics.wait(new Int32Array(workerData.barrier), 0, 0, 15000);
+      };
+      applyAchievements(workerData.args, workerData.workspace);
+    })().catch(error => { throw error; });
+  `, {eval: true, execArgv: [], workerData: {
+    args, workspace, crash, barrier,
+    moduleUrl: new URL('../src/scene/achievements.mjs', import.meta.url).href,
+  }});
+}
+
+function workerExit(worker) {
+  return new Promise((resolve, reject) => {
+    worker.once('error', reject);
+    worker.once('exit', resolve);
+  });
+}
+
+test('recovers a completed publication when the publishing process crashed before staging cleanup', async t => {
+  const workspace = temporaryDirectory(t);
+  const args = updateArgs();
+  assert.equal(await workerExit(publicationWorker(args, workspace, true)), 91);
+  const directory = path.join(workspace, 'scenes', 'saves');
+  const output = path.join(directory, fs.readdirSync(directory).find(file => file.endsWith('.gil')));
+  assert.equal(fs.lstatSync(output).nlink, 2);
+  const result = applyAchievements(args, workspace);
+  assert.equal(result.mapPath, output);
+  assert.equal(result.configuration.ordinary[0].threshold, 2);
+  assert.equal(fs.lstatSync(output).nlink, 1);
+  assert.deepEqual(fs.readdirSync(directory), [path.basename(output)]);
+});
+
+test('concurrent identical publication reuses verified bytes before the first writer cleans staging', async t => {
+  const workspace = temporaryDirectory(t);
+  const args = updateArgs();
+  const barrier = new Int32Array(new SharedArrayBuffer(4));
+  const worker = publicationWorker(args, workspace, false, barrier.buffer);
+  const exit = workerExit(worker);
+  try {
+    const published = await Promise.race([new Promise(resolve => worker.once('message', resolve)), exit]);
+    assert.equal(typeof published, 'string');
+    assert.equal(applyAchievements(args, workspace).mapPath, published);
+  } finally {
+    Atomics.store(barrier, 0, 1);
+    Atomics.notify(barrier, 0);
+    assert.equal(await exit, 0);
+  }
+});
+
+test('does not reuse a foreign hard link even when its bytes match', t => {
+  const workspace = temporaryDirectory(t);
+  const external = temporaryDirectory(t);
+  const args = updateArgs(editorSample, {outputName: 'fixed'});
+  const result = applyAchievements(args, workspace);
+  fs.linkSync(result.mapPath, path.join(external, 'foreign.gil'));
+  assert.throws(() => applyAchievements(args, workspace), {code: 'ACHIEVEMENT_OUTPUT_CONFLICT'});
+  assert.equal(fs.lstatSync(result.mapPath).nlink, 2);
 });
