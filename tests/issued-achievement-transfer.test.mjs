@@ -12,6 +12,11 @@ const editDomain = (root, transform) => replace(root, 25, 2, replace(one(root, 2
 const rawExcept = (bytes, tag) => fields(bytes).filter(row => row.id !== tag).map(row => row.raw);
 const ordinary = bytes => fields(bytes).filter(row => row.id === 4);
 
+function namedOrdinary(serial, name) {
+  const record = one(issuedOrdinary(serial), 4);
+  return field(4, 2, replace(record, 2, 2, Buffer.from(name)));
+}
+
 function fixture(t) {
   const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'issued-achievement-transfer-')));
   t.after(() => {
@@ -23,6 +28,52 @@ function fixture(t) {
     return writeIssuedFixture(directory, name, transform(container(source.bytes)));
   }};
 }
+
+function suffixedWitness(t, precedingDefaults = ['默认成就', '默认成就_1', '默认成就_2']) {
+  const {args, before, after, workspace, derivative} = fixture(t);
+  const defaults = precedingDefaults.map((name, index) => namedOrdinary(3 + index, name));
+  const extend = (root, addition) => editDomain(root, domain => Buffer.concat(fields(domain)
+    .filter(row => row.id !== 4 || one(row.data, 1, 0) !== 7n)
+    .flatMap(row => row.id === 5 ? [...defaults, ...(addition ? [addition] : []), row.raw] : [row.raw])));
+  const prior = derivative('suffixed-before', before, root => extend(root));
+  const next = (label, name) => derivative(label, after, root => extend(root, namedOrdinary(7, name)));
+  const request = witness => ({...args, mapPath: prior.mapPath, sourceSha256: prior.sha256,
+    witnessBefore: {mapPath: prior.mapPath, sha256: prior.sha256},
+    witnessAfter: {mapPath: witness.mapPath, sha256: witness.sha256}});
+  return {prior, next, request, workspace, derivative};
+}
+
+test('copies the witnessed unique suffixed default after preceding default names are in use', t => {
+  const {prior, next, request, workspace} = suffixedWitness(t);
+  const witness = next('suffixed-after', '默认成就_3');
+  const result = copyIssuedAchievements(request(witness), workspace);
+  assert.deepEqual(result.copied.map(record => record.serial), [7]);
+  assert.equal(result.configuration.ordinary.at(-1).name, '默认成就_3');
+  const readback = container(fs.readFileSync(result.mapPath));
+  assert.deepEqual(registered(readback), registered(container(witness.bytes)));
+  assert.deepEqual(rawExcept(readback, 25), rawExcept(container(prior.bytes), 25));
+});
+
+test('rejects custom, duplicate and unobserved default suffixes and a new target name collision', t => {
+  const {prior, next, request, workspace, derivative} = suffixedWitness(t);
+  for (const [index, name] of ['港口试验', '默认成就_2', '默认成就_4', '默认成就_03', '默认成就_3\n'].entries()) {
+    const witness = next(`invalid-default-name-${index}`, name);
+    assert.throws(() => copyIssuedAchievements(request(witness), workspace), {code: 'ISSUED_ACHIEVEMENT_WITNESS_UNSUPPORTED'});
+  }
+  const witness = next('target-collision-witness', '默认成就_3');
+  const target = derivative('target-name-collision', prior, root => editDomain(root, domain => Buffer.concat(
+    fields(domain).flatMap(row => row.id === 5 ? [namedOrdinary(9, '默认成就_3'), row.raw] : [row.raw]))));
+  assert.throws(() => copyIssuedAchievements({...request(witness), mapPath: target.mapPath, sourceSha256: target.sha256}, workspace),
+    {code: 'ISSUED_ACHIEVEMENT_TARGET_UNSUPPORTED'});
+  assert.equal(fs.existsSync(path.join(workspace, 'scenes')), false);
+});
+
+test('rejects filling a default suffix gap below a higher occupied suffix', t => {
+  const {next, request, workspace} = suffixedWitness(t, ['默认成就', '默认成就_1', '默认成就_4']);
+  const witness = next('default-name-gap', '默认成就_2');
+  assert.throws(() => copyIssuedAchievements(request(witness), workspace), {code: 'ISSUED_ACHIEVEMENT_WITNESS_UNSUPPORTED'});
+  assert.equal(fs.existsSync(path.join(workspace, 'scenes')), false);
+});
 
 test('copies the witnessed raw ordinal only and handles same-input and already-present replay', t => {
   const {args, before, after, workspace} = fixture(t);

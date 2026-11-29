@@ -20,6 +20,8 @@ export const issuedAchievementTransferSchema = z.object({
 }).strict();
 
 const editor = 'CNRELWin7.2.0';
+const defaultOrdinaryName = '默认成就';
+const suffixedDefaultOrdinaryName = /^默认成就_[1-9][0-9]*$/u;
 const single = (parts, id, wire) => {
   const matches = parts.filter(part => part.id === id);
   return matches.length === 1 && matches[0].wire === wire ? matches[0] : null;
@@ -73,6 +75,17 @@ function observedF46(part) {
   }
 }
 
+function matchesDefaultOrdinaryName(name, precedingOrdinary) {
+  if (name.equals(Buffer.from(defaultOrdinaryName))) return true;
+  const occupiedDefaults = new Set(precedingOrdinary.map(record => record.name)
+    .filter(earlier => earlier === defaultOrdinaryName || suffixedDefaultOrdinaryName.test(earlier)));
+  if (!occupiedDefaults.has(defaultOrdinaryName)) return false;
+  for (let suffix = 1; suffix < occupiedDefaults.size; suffix++) {
+    if (!occupiedDefaults.has(`${defaultOrdinaryName}_${suffix}`)) return false;
+  }
+  return name.equals(Buffer.from(`${defaultOrdinaryName}_${occupiedDefaults.size}`));
+}
+
 function singleAppend(before, after) {
   const unsupported = reason => fail('ISSUED_ACHIEVEMENT_WITNESS_UNSUPPORTED', reason, {witnessBefore: before.mapPath, witnessAfter: after.mapPath});
   const priorPeripheral = fields(before.peripheral);
@@ -105,11 +118,11 @@ function singleAppend(before, after) {
   const item = additions[0];
   const record = fields(item.part.data);
   if (item.serial < 2 || record.length !== 3 || record[0].id !== 1 || record[0].wire !== 0 ||
-      record[1].id !== 2 || record[1].wire !== 2 || !record[1].data.equals(Buffer.from('默认成就')) ||
+      record[1].id !== 2 || record[1].wire !== 2 || !matchesDefaultOrdinaryName(record[1].data, before.state.configuration.ordinary) ||
       record[2].id !== 6 || record[2].wire !== 0 || record[2].value !== 10n) {
     unsupported('The appended ordinal does not match the observed default CN 7.2 record layout.');
   }
-  return item;
+  return {...item, name: record[1].data.toString('utf8')};
 }
 
 function planTransfer(target, before, after, issued) {
@@ -122,6 +135,10 @@ function planTransfer(target, before, after, issued) {
   for (const [serial, record] of target.records) {
     const known = after.records.get(serial);
     if (known && !known.raw.equals(record.raw)) fail('ISSUED_ACHIEVEMENT_SERIAL_CONFLICT', 'One native serial has different contents in the target and witness.', {serial});
+  }
+  if (issued.name !== defaultOrdinaryName &&
+      target.state.configuration.ordinary.some(record => record.serial !== issued.serial && record.name === issued.name)) {
+    fail('ISSUED_ACHIEVEMENT_TARGET_UNSUPPORTED', 'The witnessed default name is already in use by a different target ordinal.');
   }
   const present = target.records.has(issued.serial);
   const projected = target.rows.filter(row => row.serial === null || after.records.has(row.serial));
