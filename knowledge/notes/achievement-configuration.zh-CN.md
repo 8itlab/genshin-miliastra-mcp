@@ -52,6 +52,23 @@
 
 空普通成就表里的序号绑定请求返回 `ACHIEVEMENT_BINDING_REQUIRED`，缺少成就域或编辑器版本未经验证时返回 `ACHIEVEMENT_LAYOUT_UNSUPPORTED`。自动新建和序号分配仍待官方编辑器前后样本验证。极致名称可离线读取，写入仍待逐项变更样本。两个开关、其它稀有度、极致序号及图片的格式仍为 `unknown`。
 
+### 对比候选与保存读回
+
+先用 `scene_inspect_achievements` 读取两份 GIL 各自的 `sourceSha256` 和 `levelIdentity`。将实际值填入 `roundtrip-args.json`，路径须在 MCP 工作区或已配置的存档根目录内。官方另存后内嵌 ID 变化时，`readback` 使用实际读到的新 ID。
+
+```json
+{
+  "candidate": {"mapPath": "<候选.gil>", "sourceSha256": "<候选 SHA-256>", "levelIdentity": "<候选内嵌 ID>"},
+  "readback": {"mapPath": "<读回.gil>", "sourceSha256": "<读回 SHA-256>", "levelIdentity": "<读回内嵌 ID>"}
+}
+```
+
+```sh
+node scripts/dev/mcp_cli.mjs call scene_compare_achievement_roundtrip roundtrip-args.json
+```
+
+`status` 报告 `byte-identical`、`changed` 或 `domain-absent`。两侧 `domainSha256` 分别对应含字段头的 `f25.f3` 原始字节，包含未知字段和顺序。缺失的一侧哈希为 `null`。`ordinary.added`、`ordinary.removed` 和 `ordinary.changed` 按序号列出新增、移除和原始记录字节变化。仅域的字段顺序变化也会得到 `changed`。`levelIdentityChanged` 记录两个内嵌 ID 是否不同。该调用只读取两份文件，官方导入和成就启用由独立证据验证。
+
 ### 同关卡复用已登记的普通成就
 
 `scene_copy_issued_achievements` 接受 `mapPath`、`sourceSha256`、`levelIdentity`、`witnessBefore`、`witnessAfter`、`serials` 和 `testCopyConfirmed: true`，可选 `outputName`。两个见证都使用 `{mapPath, sha256}`，三个文件都必须带同一 `levelIdentity` 和关卡标题。见证来源由调用方提供，回执的 `witnessOrigin` 为 `caller-supplied`。工具核对三个 SHA-256 及存档内可见的变化。

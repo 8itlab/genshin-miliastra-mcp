@@ -140,6 +140,19 @@ test('achievement CLI updates a CN 7.2 copy and reads back the bound native seri
     serial:2,name:'成就回读',rarity:'gold',rarityCode:1,threshold:8,description:'EXP desc'
   });
 
+  const roundtripArgs={
+    candidate:{mapPath:source,sourceSha256,levelIdentity:mapping.levelIdentity},
+    readback:{mapPath:result.mapPath,sourceSha256:observed.sourceSha256,levelIdentity:observed.levelIdentity},
+  };
+  const compared=call('scene_compare_achievement_roundtrip',roundtripArgs);
+  assert.equal(compared.status,0,compared.stdout||compared.stderr);
+  const comparison=JSON.parse(compared.stdout).result;
+  assert.equal(comparison.status,'changed');
+  assert.deepEqual(comparison.ordinary,{added:[],removed:[],changed:[2]});
+  const invalid=call('scene_compare_achievement_roundtrip',{...roundtripArgs,outputName:'unexpected'});
+  assert.equal(invalid.status,1,invalid.stdout||invalid.stderr);
+  assert.equal(JSON.parse(invalid.stdout).isError,true);
+
   const repeated=call('scene_apply_achievements',{...args,mapPath:result.mapPath,mapping:result.mapping});
   assert.equal(repeated.status,0,repeated.stdout||repeated.stderr);
   assert.deepEqual(JSON.parse(repeated.stdout).result.changes,[]);

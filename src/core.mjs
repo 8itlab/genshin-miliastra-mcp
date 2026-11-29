@@ -15,7 +15,7 @@ import { assertIsolatedSaveWorkspace, publishVerifiedSaveCopy } from './scene/sa
 import { sha, fail, packageRoot, inspectBytes, inspectFile, inspectGia, inject, readSavedGraphs } from './adapter.mjs';
 import { inspectEditorConnection } from './editor-connection.mjs';
 import { inspectCompiledAssetText } from './compiled-text-check.mjs';
-import { applyAchievements, inspectAchievements } from './scene/achievements.mjs';
+import { applyAchievements, compareAchievementRoundtrip, inspectAchievements } from './scene/achievements.mjs';
 import { prepareAchievementGraphBindings, verifyAchievementGraphBindings } from './scene/achievement-graph-bindings.mjs';
 import { copyIssuedAchievements, issuedAchievementTransferSchema } from './scene/issued-achievement-transfer.mjs';
 import { container, fields } from './scene/wire.mjs';
@@ -97,7 +97,7 @@ export class Service {
     liveWriteEnabled:this.allowLive,supported:['discover_maps','inspect_node_graphs','typescript_logic','compile_gia','preview_injection','copy_apply','backup_restore','node_documentation','scene_search_assets','scene_asset_images','effect_catalog','scene_build_blocks','scene_list_entities','scene_list_prefabs','scene_add_prefab','scene_list_factions','scene_set_faction_hostility','scene_get_level_settings','scene_set_level_settings','scene_get_terrain','scene_set_terrain','scene_add_graph','scene_list_cameras','scene_set_camera',...(process.platform==='win32'?['list_editor_windows','capture_editor_window','focus_editor_window','editor_input','editor_open_map','scene_import_assets','playtest_start','playtest_status']:[]),
       'scene_inspect_save_config','scene_validate_save_config','scene_apply_save_config','scene_compare_native_save_upgrade',
       'scene_copy_native_save_registration','scene_copy_native_save_graph','scene_build_native_save_graph','scene_create_native_save',
-      'scene_inspect_achievements','scene_apply_achievements','scene_copy_issued_achievements','write_graphs'],
+      'scene_inspect_achievements','scene_apply_achievements','scene_copy_issued_achievements','scene_compare_achievement_roundtrip','write_graphs'],
     capture:{platform:'Windows',python:process.env.MILIASTRA_PYTHON||'python',requires:'Python >=3.10 and Pillow >=11.2.1; use requirements-capture.txt',methods:['window (PrintWindow)','screen (foreground visible pixels)'],wgcRequired:false,inputAutomation:true,inputTools:['focus_editor_window','editor_input'],inputKinds:['click','key','text','scroll','drag'],captureIdLifetimeSeconds:120},
     unsupported:['author_terrain','creature_prefabs','creature_patrol (the game drops patrol templates on import since its update of 2026-10-09)','author_ui','draw_paths','publish'],
     workflow:'Read the resource miliastra://workflow: look at the map, build and import the scene, set camera/prefabs/factions/level settings, write and apply the graph, playtest and judge prints and screenshots.',
@@ -133,6 +133,12 @@ export class Service {
   inspectMap({mapPath}) {return inspectFile(this.assertRead(mapPath));}
   inspectAchievements({mapPath}) {
     return inspectAchievements({mapPath:this.assertRead(mapPath)});
+  }
+  compareAchievementRoundtrip({candidate,readback}) {
+    return compareAchievementRoundtrip({
+      candidate:{...candidate,mapPath:this.assertRead(candidate.mapPath)},
+      readback:{...readback,mapPath:this.assertRead(readback.mapPath)},
+    });
   }
   applyAchievements(args) {
     return applyAchievements({...args,mapPath:this.assertRead(args.mapPath)},this.workspace);

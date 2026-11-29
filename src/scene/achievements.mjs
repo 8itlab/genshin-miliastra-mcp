@@ -67,16 +67,16 @@ function readMap(mapPath) {
 function readAchievementConfiguration(parts, editorVersion) {
   const ultimateName = asText(optionalField(parts, 3, 2, `${achievementPath}.`), `${achievementPath}.f3`);
   const unknownFieldPaths = new Set(parts.filter(part => ![3, 4].includes(part.id)).map(part => `${achievementPath}.f${part.id}`));
-  const seenSerials = new Set();
+  const ordinaryRecords = new Map();
   const ordinary = parts.filter(part => part.id === 4).map((part, index) => {
     const entryPath = `${achievementPath}.f4[${index}]`;
     if (part.wire !== 2) unsupported(entryPath, 'Expected an ordinary achievement record.');
     const entry = messageFields(part.data, entryPath);
     const serial = asInteger(optionalField(entry, 1, 0, `${entryPath}.`), `${entryPath}.f1`);
-    if (serial === null || serial === 0 || seenSerials.has(serial)) {
+    if (serial === null || serial === 0 || ordinaryRecords.has(serial)) {
       unsupported(`${entryPath}.f1`, 'Expected a unique positive native achievement serial.');
     }
-    seenSerials.add(serial);
+    ordinaryRecords.set(serial, part.raw);
     const name = asText(optionalField(entry, 2, 2, `${entryPath}.`), `${entryPath}.f2`);
     const rarityCode = asInteger(optionalField(entry, 3, 0, `${entryPath}.`), `${entryPath}.f3`);
     const threshold = asInteger(optionalField(entry, 6, 0, `${entryPath}.`), `${entryPath}.f6`);
@@ -100,11 +100,12 @@ function readAchievementConfiguration(parts, editorVersion) {
       ordinary,
       ultimate: ultimateName === null ? null : {name: ultimateName, serial: null, icon: null},
     },
+    ordinaryRecords,
     unknownFieldPaths: [...unknownFieldPaths],
   };
 }
 
-function inspectBytes(file, bytes) {
+function readAchievementSnapshot(file, bytes, sourceSha256) {
   let payload;
   try {
     payload = container(bytes);
@@ -121,20 +122,28 @@ function inspectBytes(file, bytes) {
   const domain = peripheral && optionalField(messageFields(peripheral.data, 'f25'), 3, 2, 'f25.');
   const decoded = domain ? readAchievementConfiguration(messageFields(domain.data, achievementPath), editorVersion) : null;
   return {
-    mapPath: file,
-    sourceSha256: sha(bytes),
-    levelIdentity: levelId > 0n ? levelId.toString() : null,
-    editorVersion,
-    configuration: decoded?.configuration ?? null,
-    verification: {
-      scope: 'offline-gil',
-      status: decoded ? 'sample-backed-fields' : 'domain-absent',
-      protobufPath: achievementPath,
-      schemaVersion: 2,
-      officialGuide,
-      unknownFieldPaths: decoded?.unknownFieldPaths ?? [],
+    inspection: {
+      mapPath: file,
+      sourceSha256,
+      levelIdentity: levelId > 0n ? levelId.toString() : null,
+      editorVersion,
+      configuration: decoded?.configuration ?? null,
+      verification: {
+        scope: 'offline-gil',
+        status: decoded ? 'sample-backed-fields' : 'domain-absent',
+        protobufPath: achievementPath,
+        schemaVersion: 2,
+        officialGuide,
+        unknownFieldPaths: decoded?.unknownFieldPaths ?? [],
+      },
     },
+    domainBytes: domain?.raw ?? null,
+    ordinaryRecords: decoded?.ordinaryRecords ?? new Map(),
   };
+}
+
+function inspectBytes(file, bytes) {
+  return readAchievementSnapshot(file, bytes, sha(bytes)).inspection;
 }
 
 // Cross-checked against the official screenshot and teaching GIL. Unresolved fields stay null.
@@ -145,10 +154,63 @@ export function inspectAchievements({mapPath}) {
 
 export {inspectBytes as inspectAchievementBytes};
 
+const sourceSha256Schema = z.string().regex(/^[0-9a-f]{64}$/);
+const levelIdentitySchema = z.string().regex(/^[1-9]\d*$/);
+const roundtripSource = z.object({
+  mapPath: z.string().min(1),
+  sourceSha256: sourceSha256Schema,
+  levelIdentity: levelIdentitySchema,
+}).strict();
+export const achievementRoundtripSchema = z.object({candidate: roundtripSource, readback: roundtripSource}).strict();
+
+function readRoundtripInput(input, side) {
+  const {file, bytes} = readMap(input.mapPath);
+  const sourceSha256 = sha(bytes);
+  if (sourceSha256 !== input.sourceSha256) {
+    fail('ACHIEVEMENT_ROUNDTRIP_HASH_MISMATCH', 'The GIL SHA-256 does not match the declared input.', {side, mapPath: file, sourceSha256});
+  }
+  const {inspection, domainBytes, ordinaryRecords} = readAchievementSnapshot(file, bytes, sourceSha256);
+  const {levelIdentity, editorVersion} = inspection;
+  if (levelIdentity !== input.levelIdentity) {
+    fail('ACHIEVEMENT_ROUNDTRIP_IDENTITY_MISMATCH', 'The GIL does not match the declared embedded level identity.', {side, mapPath: file, levelIdentity});
+  }
+  return {
+    snapshot: {mapPath: file, sourceSha256, levelIdentity, editorVersion, domainSha256: domainBytes ? sha(domainBytes) : null},
+    domainBytes,
+    ordinaryRecords,
+  };
+}
+
+export function compareAchievementRoundtrip({candidate, readback}) {
+  const before = readRoundtripInput(candidate, 'candidate');
+  const after = readRoundtripInput(readback, 'readback');
+  const previousSerials = [...before.ordinaryRecords.keys()].sort((a, b) => a - b);
+  const currentSerials = [...after.ordinaryRecords.keys()].sort((a, b) => a - b);
+  let status = 'domain-absent';
+  if (before.domainBytes && after.domainBytes) {
+    status = before.domainBytes.equals(after.domainBytes) ? 'byte-identical' : 'changed';
+  }
+  return {
+    status,
+    levelIdentityChanged: before.snapshot.levelIdentity !== after.snapshot.levelIdentity,
+    candidate: before.snapshot,
+    readback: after.snapshot,
+    ordinary: {
+      added: currentSerials.filter(serial => !before.ordinaryRecords.has(serial)),
+      removed: previousSerials.filter(serial => !after.ordinaryRecords.has(serial)),
+      changed: previousSerials.filter(serial => after.ordinaryRecords.has(serial) &&
+        !before.ordinaryRecords.get(serial).equals(after.ordinaryRecords.get(serial))),
+    },
+    verification: {
+      scope: 'offline-gil', protobufPath: achievementPath, officialImport: 'unknown', achievementActivation: 'unknown',
+    },
+  };
+}
+
 const stableKey = z.string().min(1).max(100).regex(/^\S+$/u);
 export const achievementMappingSchema = z.object({
-  sourceSha256: z.string().regex(/^[0-9a-f]{64}$/),
-  levelIdentity: z.string().regex(/^[1-9]\d*$/),
+  sourceSha256: sourceSha256Schema,
+  levelIdentity: levelIdentitySchema,
   configVersion: stableKey,
   serials: z.array(z.object({key: stableKey, serial: z.number().int().positive().safe()}).strict()).min(1),
 }).strict();
