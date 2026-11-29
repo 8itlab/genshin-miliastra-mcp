@@ -78,7 +78,8 @@ test('MCP updates an existing CN 7.2 achievement in a fresh GIL copy with live w
   const readback = await client.callTool({name: 'scene_inspect_achievements', arguments: {mapPath: updated.mapPath}});
   assert.equal(readback.structuredContent.levelIdentity, '1073742706');
   assert.equal(readback.structuredContent.editorVersion, 'CNRELWin7.2.0');
-  assert.equal(readback.structuredContent.configuration.enabled, null);
+  assert.equal(readback.structuredContent.configuration.enabled, false);
+  assert.equal(readback.structuredContent.configuration.allowRoomSettlement, false);
   const observed = readback.structuredContent.configuration.ordinary.find(entry => entry.serial === 2);
   assert.equal(observed.name, 'Updated achievement');
   assert.equal(observed.threshold, 9);

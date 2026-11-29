@@ -64,6 +64,14 @@ function readMap(mapPath) {
   fail('INVALID_MAP_PATH', 'mapPath must be a readable .gil file.', {mapPath: file});
 }
 
+function readObservedSwitch(parts, id, unknownFieldPaths) {
+  const matches = parts.filter(part => part.id === id);
+  if (matches.length === 0) return false;
+  if (matches.length !== 1 || matches[0].wire !== 0 || matches[0].value !== 1n) return null;
+  unknownFieldPaths.delete(`${achievementPath}.f${id}`);
+  return true;
+}
+
 function readAchievementConfiguration(parts, editorVersion) {
   const ultimateName = asText(optionalField(parts, 3, 2, `${achievementPath}.`), `${achievementPath}.f3`);
   const unknownFieldPaths = new Set(parts.filter(part => ![3, 4].includes(part.id)).map(part => `${achievementPath}.f${part.id}`));
@@ -92,11 +100,16 @@ function readAchievementConfiguration(parts, editorVersion) {
       entry.every(field => [1, 2, descriptionField, 6].includes(field.id));
     return {serial, name, rarity: rarityCode === 1 || defaultGold ? 'gold' : null, rarityCode, threshold, description};
   });
+  const switchContext = parts.filter(part => ![4, 5, 6].includes(part.id));
+  const [marker, title] = switchContext;
+  // Both official switch pairs share this nonempty CN 7.2 domain layout.
+  const observedSwitchLayout = editorVersion === cn72 && switchContext.length === 2 &&
+    marker.id === 2 && marker.wire === 0 && marker.value === 1n &&
+    title.id === 3 && Boolean(ultimateName) && ordinary.length > 0;
   return {
     configuration: {
-      // CN 7.2 keeps f2 identical when the editor switches achievement enablement.
-      enabled: null,
-      allowRoomSettlement: null,
+      enabled: observedSwitchLayout ? readObservedSwitch(parts, 5, unknownFieldPaths) : null,
+      allowRoomSettlement: observedSwitchLayout ? readObservedSwitch(parts, 6, unknownFieldPaths) : null,
       ordinary,
       ultimate: ultimateName === null ? null : {name: ultimateName, serial: null, icon: null},
     },
