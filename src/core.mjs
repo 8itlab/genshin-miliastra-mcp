@@ -5,8 +5,11 @@ import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { sha, fail, packageRoot, inspectBytes, inspectFile, inspectGia, inject } from './adapter.mjs';
+import { assertIsolatedSaveWorkspace } from './scene/save-copy.mjs';
 import { inspectEditorConnection } from './editor-connection.mjs';
 import { inspectCompiledAssetText } from './compiled-text-check.mjs';
+import { applyAchievements, compareAchievementRoundtrip, inspectAchievements } from './scene/achievements.mjs';
+import { copyIssuedAchievements, issuedAchievementTransferSchema } from './scene/issued-achievement-transfer.mjs';
 
 export const ROOT=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 // Where the pinned dependencies are. In a source checkout that is node_modules of this folder; installed from npm
@@ -81,7 +84,8 @@ export class Service {
     return real;
   }
   capabilities() {return {version:'0.1.0',backend:'genshin-ts@0.2.2',transport:'stdio',workspace:this.workspace,saveRoots:this.saveRoots,editorConnection:inspectEditorConnection(),
-    liveWriteEnabled:this.allowLive,supported:['discover_maps','inspect_node_graphs','typescript_logic','compile_gia','preview_injection','copy_apply','backup_restore','node_documentation','scene_search_assets','scene_asset_images','effect_catalog','scene_build_blocks','scene_list_entities','scene_list_prefabs','scene_add_prefab','scene_list_factions','scene_set_faction_hostility','scene_get_level_settings','scene_set_level_settings','scene_get_terrain','scene_set_terrain','scene_add_graph','scene_list_cameras','scene_set_camera',...(process.platform==='win32'?['list_editor_windows','capture_editor_window','focus_editor_window','editor_input','editor_open_map','scene_import_assets','playtest_start','playtest_status']:[])],
+    liveWriteEnabled:this.allowLive,supported:['discover_maps','inspect_node_graphs','typescript_logic','compile_gia','preview_injection','copy_apply','backup_restore','node_documentation','scene_search_assets','scene_asset_images','effect_catalog','scene_build_blocks','scene_list_entities','scene_list_prefabs','scene_add_prefab','scene_list_factions','scene_set_faction_hostility','scene_get_level_settings','scene_set_level_settings','scene_get_terrain','scene_set_terrain','scene_add_graph','scene_list_cameras','scene_set_camera',...(process.platform==='win32'?['list_editor_windows','capture_editor_window','focus_editor_window','editor_input','editor_open_map','scene_import_assets','playtest_start','playtest_status']:[]),
+      'scene_inspect_achievements','scene_apply_achievements','scene_copy_issued_achievements','scene_compare_achievement_roundtrip'],
     capture:{platform:'Windows',python:process.env.MILIASTRA_PYTHON||'python',requires:'Python >=3.10 and Pillow >=11.2.1; use requirements-capture.txt',methods:['window (PrintWindow)','screen (foreground visible pixels)'],wgcRequired:false,inputAutomation:true,inputTools:['focus_editor_window','editor_input'],inputKinds:['click','key','text','scroll','drag'],captureIdLifetimeSeconds:120},
     unsupported:['author_terrain','creature_prefabs','creature_patrol (the game drops patrol templates on import since its update of 2026-10-09)','author_ui','draw_paths','publish'],
     workflow:'Read the resource miliastra://workflow: look at the map, build and import the scene, set camera/prefabs/factions/level settings, write and apply the graph, playtest and judge prints and screenshots.',
@@ -115,6 +119,27 @@ export class Service {
     return {maps,...(twice.length?{note:'Several saves share a name ('+twice.slice(0,5).join(', ')+'): sameName on each says how many. When a save is meant by its name alone, ask which one, or take the newest and say so.'}:{})};
   }
   inspectMap({mapPath}) {return inspectFile(this.assertRead(mapPath));}
+  inspectAchievements({mapPath}) {
+    return inspectAchievements({mapPath:this.assertRead(mapPath)});
+  }
+  compareAchievementRoundtrip({candidate,readback}) {
+    return compareAchievementRoundtrip({
+      candidate:{...candidate,mapPath:this.assertRead(candidate.mapPath)},
+      readback:{...readback,mapPath:this.assertRead(readback.mapPath)},
+    });
+  }
+  applyAchievements(args) {
+    return applyAchievements({...args,mapPath:this.assertRead(args.mapPath)},this.workspace);
+  }
+  copyIssuedAchievements(args) {
+    const parsed=issuedAchievementTransferSchema.safeParse(args);
+    if(!parsed.success)fail('INVALID_ARGUMENT','Invalid issued achievement copy arguments.',{issues:parsed.error.issues});
+    const workspace=assertIsolatedSaveWorkspace(this.workspace);
+    const {mapPath,witnessBefore,witnessAfter,...request}=parsed.data;
+    return copyIssuedAchievements({...request,mapPath:this.assertRead(mapPath),
+      witnessBefore:{...witnessBefore,mapPath:this.assertRead(witnessBefore.mapPath)},
+      witnessAfter:{...witnessAfter,mapPath:this.assertRead(witnessAfter.mapPath)}},workspace);
+  }
   createProject({projectId,mapPath,targetGraphId}) {
     const dir=this.project(projectId);if(exists(dir))fail('PROJECT_EXISTS','Choose another project ID.');
     const source=this.assertRead(mapPath),bytes=fs.readFileSync(source),info=inspectBytes(bytes);
