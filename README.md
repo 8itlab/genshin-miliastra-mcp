@@ -176,6 +176,8 @@ AI 做出来的东西写在存档的副本里；试玩时工具把副本导入�
 | `scene_get_level_settings` | 读关卡设置：仇恨类型、仇恨转移倍率、关卡时钟的起始时刻和流速（改用 `scene_set_level_settings`，见下面“搭场景”） |
 | `scene_batch` | 一次调用里依次做一串 `scene_*` 改动，每一步用上一步返回的存档，后面的步骤能引用前面返回的编号；哪一步失败就停在哪一步并说明原因 |
 | `write_graphs` | 写节点图：一次调用把一张或多张图的源码类型检查、编译、写进存档副本（三十七张图约二十秒），返回可以试玩的存档和每张图的节点数；哪张编译不过就停在哪张并报出错误；只改了几张就只发那几张。早先分五步做的那组工具（建项目、改源码、构建、预览、写入）默认不再列出，要用时设环境变量 `MILIASTRA_STEP_TOOLS=1` |
+| `scene_inspect_save_config` / `scene_validate_save_config` | 只读检查局内存档注册和结构限制，配置精确匹配归档时附官方面板历史读数。[容量证据](knowledge/native-save-config.zh-CN.md#已归档的面板容量读数) |
+| `scene_compare_native_save_upgrade` | 只读对比同一关卡两份固定 SHA-256 的 GIL，逐项报告局内存档配置变化及官方指南明确的风险或受支持增量。[局内存档升级对比](knowledge/native-save-config.zh-CN.md#局内存档升级对比) |
 | `list_editor_windows` | 枚举原神与千星沙箱窗口、实际窗口 ID 和坐标 |
 | `capture_editor_window` | 返回 MCP 内联 PNG、原图文件、缩放比例和质量提示 |
 | `focus_editor_window` | 将指定编辑器窗口置于前台并返回新截图 |
