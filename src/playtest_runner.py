@@ -23,6 +23,7 @@ import sys
 import threading
 import time
 from ctypes import wintypes as W
+from datetime import datetime
 from pathlib import Path
 
 from PIL import ImageGrab
@@ -40,6 +41,12 @@ user.ShowWindow.argtypes = [W.HWND, C.c_int]
 user.IsIconic.argtypes = [W.HWND]
 user.GetWindowRect.argtypes = [W.HWND, C.POINTER(W.RECT)]
 user.GetWindowThreadProcessId.argtypes = [W.HWND, C.POINTER(W.DWORD)]
+user.WindowFromPoint.argtypes = [W.POINT]
+user.WindowFromPoint.restype = W.HWND
+user.GetAncestor.argtypes = [W.HWND, W.UINT]
+user.GetAncestor.restype = W.HWND
+user.GetCursorPos.argtypes = [C.POINTER(W.POINT)]
+user.GetCursorPos.restype = W.BOOL
 kernel.OpenProcess.restype = W.HANDLE
 kernel.CloseHandle.argtypes = [W.HANDLE]
 kernel.QueryFullProcessImageNameW.argtypes = [W.HANDLE, W.DWORD, W.LPWSTR, C.POINTER(W.DWORD)]
@@ -55,6 +62,14 @@ FIRST_TILE = (418 / 1600, 160 / 900)  # first asset tile in the asset screen
 
 
 class Failed(Exception):
+    pass
+
+
+class InputDeadlineReached(Exception):
+    pass
+
+
+class InputDeliveryFailed(Exception):
     pass
 
 
@@ -127,6 +142,8 @@ class Run:
         self.steps, self.shots, self.started = [], [], time.time()
         self.state = 'running'
         self.result = {}
+        if request.get('capturePlaytestSettings') is True:
+            self.result['playtestSettingsEvidence'] = {'status': 'unavailable', 'reason': 'start-not-reached'}
         self._ocr = None
         self.save()
 
@@ -151,6 +168,34 @@ class Run:
     def step(self, name, **detail):
         self.steps.append({'at': round(time.time() - self.started, 1), 'step': name, **detail})
         self.save()
+
+    def set_input_deadline(self):
+        if 'inputDeadlineUtc' not in self.req:
+            return
+        value = self.req['inputDeadlineUtc']
+        if not isinstance(value, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?Z', value):
+            raise Failed('inputDeadlineUtc 必须是以 Z 结尾的 UTC 日期时间。')
+        try:
+            wall = datetime.fromisoformat(value[:-1] + '+00:00').timestamp()
+        except ValueError:
+            raise Failed('inputDeadlineUtc 必须是有效的 UTC 日期时间。') from None
+        self._input_deadline = (wall, time.monotonic() + (wall - time.time()))
+        self._input_down = {}
+
+    def check_input_deadline(self):
+        deadline = getattr(self, '_input_deadline', None)
+        if deadline is None:
+            return None
+        remaining = min(deadline[0] - time.time(), deadline[1] - time.monotonic())
+        if remaining <= 0:
+            raise InputDeadlineReached()
+        return remaining
+
+    def input_pause(self, seconds):
+        remaining = self.check_input_deadline()
+        time.sleep(seconds if remaining is None else min(seconds, remaining))
+        if remaining is not None:
+            self.check_input_deadline()
 
     # ---- windows ----
     def windows(self):
@@ -199,24 +244,31 @@ class Run:
         w = self.window(kind)
         hwnd = w['hwnd']
         if w['minimized']:
+            self.check_input_deadline()
             user.ShowWindow(hwnd, 9)
-            time.sleep(0.6)
+            self.input_pause(0.6)
         for _ in range(4):
+            self.check_input_deadline()
             user.SetForegroundWindow(hwnd)
-            time.sleep(0.2)
+            self.input_pause(0.2)
             if user.GetForegroundWindow() == hwnd:
                 break
             # Windows refuses focus changes from background processes unless input queues are shared.
             me = kernel.GetCurrentThreadId()
             other = user.GetWindowThreadProcessId(user.GetForegroundWindow(), None)
+            self.check_input_deadline()
             user.AttachThreadInput(me, other, True)
-            user.BringWindowToTop(hwnd)
-            user.SetForegroundWindow(hwnd)
-            user.AttachThreadInput(me, other, False)
-            time.sleep(0.2)
+            try:
+                self.check_input_deadline()
+                user.BringWindowToTop(hwnd)
+                self.check_input_deadline()
+                user.SetForegroundWindow(hwnd)
+            finally:
+                user.AttachThreadInput(me, other, False)
+            self.input_pause(0.2)
         if user.GetForegroundWindow() != hwnd:
             raise Failed(f'无法把窗口切到前台：{kind}')
-        time.sleep(0.3)
+        self.input_pause(0.3)
         return self.window(kind)
 
     # ---- input ----
@@ -233,8 +285,43 @@ class Run:
         pass
 
     def _send(self, *events):
-        array = (self._Input * len(events))(*events)
-        user.SendInput(len(events), array, C.sizeof(self._Input))
+        if getattr(self, '_input_deadline', None) is None:
+            array = (self._Input * len(events))(*events)
+            user.SendInput(len(events), array, C.sizeof(self._Input))
+            return
+        # SendInput reports a count. Submit one event at a time to know exactly which were accepted.
+        for event in events:
+            if not self._send_one(event):
+                self.check_input_deadline()
+                raise InputDeliveryFailed('Windows 未接受本次桌面输入，已停止发送后续输入。')
+            if event.type == 1:
+                key = event.u.ki
+                identity = (key.scan if key.flags & (4 | 8) else key.vk, key.flags & ~2)
+                if key.flags & 2:
+                    self._input_down.pop(identity, None)
+                else:
+                    self._input_down[identity] = self._key(key.vk, key.scan, key.flags | 2)
+            elif event.type == 0:
+                if event.u.mi.flags & 2:
+                    self._input_down['mouse-left'] = self._mouse(4)
+                if event.u.mi.flags & 4:
+                    self._input_down.pop('mouse-left', None)
+
+    def _send_one(self, event, release=False):
+        array = (self._Input * 1)(event)
+        if not release:
+            self.check_input_deadline()
+        return user.SendInput(1, array, C.sizeof(self._Input)) == 1
+
+    def release_tracked_inputs(self):
+        held = self._input_down
+        for identity in reversed(list(held)):
+            try:
+                if self._send_one(held[identity], release=True):
+                    del held[identity]
+            except (OSError, ValueError):
+                pass
+        return len(held)
 
     def _mouse(self, flags, x=0, y=0, data=0):
         event = self._Input(type=0)
@@ -250,7 +337,7 @@ class Run:
         self._send(self._mouse(0x8000 | 0x4000 | 1, round((x - vx) * 65535 / (vw - 1)), round((y - vy) * 65535 / (vh - 1))))
         for _ in range(abs(notches)):
             self._send(self._mouse(0x0800, data=-120 if notches > 0 else 120))
-            time.sleep(0.03)
+            self.input_pause(0.03)
         time.sleep(0.5)
 
     def _key(self, vk=0, scan=0, flags=0):
@@ -258,13 +345,15 @@ class Run:
         event.u.ki = self._Key(vk, scan, flags, 0, 0)
         return event
 
-    def click(self, x, y):
+    def click(self, x, y, before_down=None):
         vx, vy, vw, vh = (user.GetSystemMetrics(i) for i in (76, 77, 78, 79))
         nx, ny = round((x - vx) * 65535 / (vw - 1)), round((y - vy) * 65535 / (vh - 1))
         self._send(self._mouse(0x8000 | 0x4000 | 1, nx, ny))
-        time.sleep(0.08)  # frame-polled game buttons need a moment to register hover
+        self.input_pause(0.08)  # frame-polled game buttons need a moment to register hover
+        if before_down:
+            before_down()
         self._send(self._mouse(2))
-        time.sleep(0.06)
+        self.input_pause(0.06)
         self._send(self._mouse(4))
         time.sleep(0.25)
 
@@ -284,7 +373,7 @@ class Run:
     def key(self, chord, hold=0.06):
         codes = self._codes(chord)
         self._send(*[self._key(vk=c, scan=user.MapVirtualKeyW(c, 0)) for c in codes])
-        time.sleep(hold)
+        self.input_pause(hold)
         self._send(*[self._key(vk=c, scan=user.MapVirtualKeyW(c, 0), flags=2) for c in reversed(codes)])
         time.sleep(0.2)
 
@@ -313,7 +402,7 @@ class Run:
             events += [self._key(scan=unit, flags=4), self._key(scan=unit, flags=6)]
         for i in range(0, len(events), 40):
             self._send(*events[i:i + 40])
-            time.sleep(0.03)
+            self.input_pause(0.03)
         time.sleep(0.2)
 
     # ---- seeing ----
@@ -371,6 +460,7 @@ class Run:
 
     def read(self, kind, region=None, scale=None):
         """OCR a window (or a fractional region of it). Returns [{text, x, y, box}] in screen pixels."""
+        self.check_input_deadline()
         if self._ocr is None:
             from rapidocr_onnxruntime import RapidOCR
             self._ocr = RapidOCR()
@@ -387,13 +477,14 @@ class Run:
         # The game renders large text; halving keeps it legible and makes OCR several times faster.
         return self.read_rect((left, top, right, bottom), scale or (0.5 if kind == 'game' and right - left > 1700 else 1))
 
-    def read_rect(self, rect, factor=1):
+    def read_rect(self, rect, factor=1, image=None):
         import numpy as np
         if self._ocr is None:
             from rapidocr_onnxruntime import RapidOCR
             self._ocr = RapidOCR()
         left, top = rect[0], rect[1]
-        image = self.grab(tuple(round(v) for v in rect)).convert('RGB')
+        if image is None:
+            image = self.grab(tuple(round(v) for v in rect)).convert('RGB')
         if factor != 1:
             image = image.resize((round(image.width * factor), round(image.height * factor)))
         found, _ = self._ocr(np.asarray(image)[:, :, ::-1])
@@ -434,7 +525,7 @@ class Run:
                         raise Failed('游戏窗口没有响应（卡死了）：请关掉原神重新打开，回到主世界后再试。（已截图）')
                     raise Failed(f'等待界面文字超时：{" / ".join(wanted)}（已截图）')
                 return None, None
-            time.sleep(0.7)
+            self.input_pause(0.7)
 
     def click_text(self, kind, wanted, **options):
         text, hit = self.wait_text(kind, wanted, **options)
@@ -477,6 +568,7 @@ class Run:
         (关卡内所用资产总量过大，导致服务器负载过高) and nowhere else, so that line is looked for until a little
         after the result screen has come up."""
         while True:
+            self.check_input_deadline()
             # Look first, then sleep: a key that is held for seconds keeps this from running, and the line may have
             # come and gone by the next slice if the look only came after a sleep.
             ended = self.result.get('levelEndedAt')
@@ -499,6 +591,8 @@ class Run:
                         self.result['levelEndedAt'] = now
                         self.shot('game', 'level-ended', t=now)
                         self.step('level-ended', playSeconds=now)
+                except InputDeadlineReached:
+                    raise
                 except Exception as error:
                     if not self.result.get('watchError'):
                         self.result['watchError'] = str(error)[:200]
@@ -520,6 +614,8 @@ class Run:
                         self.result['levelEndedAt'] = now
                         self.shot('game', 'level-ended', t=now)
                         self.step('level-ended', playSeconds=now, seenBy='corner-look')
+                except InputDeadlineReached:
+                    raise
                 except Exception as error:
                     if not self.result.get('watchError'):
                         self.result['watchError'] = str(error)[:200]
@@ -527,7 +623,7 @@ class Run:
             left = until - time.time()
             if left <= 0:
                 return
-            time.sleep(min(0.6, left))
+            self.input_pause(min(0.6, left))
 
     # ---- the flow ----
     def open_level_menu(self):
@@ -694,14 +790,14 @@ class Run:
         now = time.localtime()
         if shown and max(shown) >= (now.tm_year, now.tm_mon, now.tm_mday, now.tm_hour, now.tm_min):
             self.step('waited-for-next-minute')
-            time.sleep(62 - now.tm_sec)
+            self.input_pause(62 - now.tm_sec)
         before = self.maps()
         self.click_text('game', '导入存档', timeout=10)
         end = time.time() + 15
         while not self.window('import', required=False):
             if time.time() > end:
                 raise Failed('没有弹出导入存档的文件选择框。')
-            time.sleep(0.4)
+            self.input_pause(0.4)
         self.focus('import')
         self.text(candidate)
         self.key('ENTER')
@@ -778,8 +874,12 @@ class Run:
         text, _ = self.wait_text('sandbox', '窗口', exact=True, region=(0, 0, 0.3, 0.05), scale=1, timeout=6, required=False)
         return bool(text)
 
-    def reopen_last_save(self):
+    def reopen_last_save(self, reason, **details):
         """Leave and re-enter the save that is open; a fresh sandbox process redraws its windows."""
+        if self.req.get('allowReopenLatest') is False:
+            self.step('log-reopen-disallowed', reason=reason)
+            raise Failed('无法订阅日志。本次试玩禁止自动重新打开最近存档，工具未退出当前存档。请检查日志窗口后重试。')
+        self.step(reason, **details)
         self.leave_editor()
         self.open_save_list()
         time.sleep(1)
@@ -887,6 +987,7 @@ class Run:
                 continue
             data = item['source'].encode('utf-8')
             if target.read_bytes() != data:
+                self.check_input_deadline()
                 target.write_bytes(data)
                 written.append(item['file'])
         self.result['luaLive'] = {'folder': str(folder), 'written': written, 'missing': missing}
@@ -915,11 +1016,16 @@ class Run:
         except OSError:
             return None
 
+        restoration_needed = True
+
         def put_back():
+            nonlocal restoration_needed
+            restoration_needed = False
             try:
                 Path(official).write_bytes(held)
             except OSError:
                 pass
+        self.check_input_deadline()
         try:
             shutil.copyfile(candidate, official)
             self.open_save_list()
@@ -945,7 +1051,11 @@ class Run:
                     self.step('replace-save-not-the-open-one')
                     self.leave_editor()
                     return None
-                time.sleep(0.5)
+                self.input_pause(0.5)
+        except (InputDeadlineReached, InputDeliveryFailed):
+            if restoration_needed:
+                put_back()
+            raise
         except Failed as error:
             put_back()
             self.step('replace-save-failed', error=str(error)[:120])
@@ -994,8 +1104,7 @@ class Run:
         # fresh sandbox; so do that here once, by leaving the save and entering it again, before giving up.
         if not getattr(self, '_reopened_for_log', False):
             self._reopened_for_log = True
-            self.step('log-window-blank-reopening-save')
-            self.reopen_last_save()
+            self.reopen_last_save('log-window-blank-reopening-save')
             return self.open_log_window()
         raise Failed('日志窗口打不开（已截图，重进存档后再试一次也不行）。这种情况偶尔出现，原样再调一次 playtest_start 通常就好。')
 
@@ -1007,8 +1116,7 @@ class Run:
             self.step('log-skipped', reason='没有提供 graphName，不订阅日志')
             return
         if not self.sandbox_drawn():
-            self.step('sandbox-blank', action='重新进入存档')
-            self.reopen_last_save()
+            self.reopen_last_save('sandbox-blank', action='重新进入存档')
             if not self.sandbox_drawn():
                 self.shot('sandbox', 'sandbox-blank')
                 raise Failed('千星沙箱窗口显示不正常（空白）。请手动重开沙箱后再试。')
@@ -1172,6 +1280,77 @@ class Run:
             self.shot('log', 'not-selected')
             raise Failed(f'没能勾选日志节点图 {name}（已截图）。')
 
+    def capture_playtest_settings(self):
+        """Save the same foreground game frame used to confirm the Start Game click."""
+        def unavailable(reason):
+            self.result['playtestSettingsEvidence'] = {'status': 'unavailable', 'reason': reason}
+            self.step('playtest-settings-unavailable', reason=reason)
+
+        window = self.window('game', required=False)
+
+        def foreground_matches(current):
+            return (window and current and not current['minimized'] and
+                    all(current[key] == window[key] for key in ('hwnd', 'pid', 'rect')) and
+                    user.GetForegroundWindow() == window['hwnd'])
+
+        if not foreground_matches(window):
+            unavailable('game-not-foreground')
+            raise Failed('原神窗口不在前台，未点击开始游戏。')
+
+        wall_time = time.time()
+        try:
+            image = self.grab(window['rect']).convert('RGB')
+            items = self.read_rect(window['rect'], image=image)
+        except (OSError, ValueError, RuntimeError) as error:
+            unavailable('capture-read-failed')
+            raise Failed('无法读回试玩设置画面，未点击开始游戏。') from error
+        hits = [item for item in items if item['text'] == '开始游戏']
+        if len(hits) != 1:
+            unavailable('start-not-confirmed')
+            raise Failed('试玩设置画面未确认“开始游戏”，未发送点击。')
+        if not foreground_matches(self.window('game', required=False)):
+            unavailable('game-window-changed')
+            raise Failed('取证期间原神窗口变化，未点击开始游戏。')
+
+        hit = hits[0]
+        x, y = round(hit['x']), round(hit['y'])
+        left, top, right, bottom = window['rect']
+
+        def belongs_to_game(point):
+            return (left <= point.x < right and top <= point.y < bottom and
+                    user.GetAncestor(user.WindowFromPoint(point), 2) == window['hwnd'])
+
+        if not belongs_to_game(W.POINT(x, y)):
+            unavailable('start-point-unverified')
+            raise Failed('试玩设置上的开始游戏按钮被遮挡或不属于当前原神窗口，未发送点击。')
+
+        file = self.dir / 'playtest-settings.png'
+        try:
+            if self.dir.resolve(strict=True) != self.dir.absolute():
+                raise OSError('Playtest directory is redirected')
+            with file.open('xb') as stream:
+                image.save(stream, format='PNG')
+        except OSError:
+            unavailable('capture-write-failed')
+        else:
+            self.shots.append({'file': str(file), 'label': 'playtest-settings', 'wallTime': wall_time})
+            self.result['playtestSettingsEvidence'] = {
+                'status': 'captured', 'file': file.name, 'wallTime': wall_time, 'width': image.width, 'height': image.height,
+            }
+            self.step('playtest-settings-captured')
+        if not foreground_matches(self.window('game', required=False)):
+            raise Failed('原神窗口在开始试玩前变化，未点击开始游戏。')
+
+        def verify_start_click():
+            if not foreground_matches(self.window('game', required=False)):
+                raise Failed('开始游戏按钮点击前原神窗口变化，未按下鼠标。')
+            point = W.POINT()
+            if (not user.GetCursorPos(C.byref(point)) or abs(point.x - x) > 1 or abs(point.y - y) > 1 or
+                    not belongs_to_game(point)):
+                raise Failed('开始游戏按钮点击位置被遮挡或不属于当前原神窗口，未按下鼠标。')
+
+        return hit, verify_start_click
+
     def play(self):
         duration = float(self.req.get('durationSeconds', 60))
         events = [(float(s), 'shot', None) for s in self.req.get('screenshotsAt', [])]
@@ -1238,7 +1417,11 @@ class Run:
                 self.click(close[0]['x'], close[0]['y'])
                 self.step('validation-dialog-closed')
             raise Failed('试玩校验失败：' + '；'.join(lines[:8]))
-        self.click(hit['x'], hit['y'])
+        if self.req.get('capturePlaytestSettings') is True:
+            hit, before_down = self.capture_playtest_settings()
+            self.click(hit['x'], hit['y'], before_down=before_down)
+        else:
+            self.click(hit['x'], hit['y'])
         self.step('playtest-requested')
         # The level is ready when the loading art is gone and the default HP bar is readable.
         end = time.time() + 90
@@ -1294,7 +1477,7 @@ class Run:
                 x, y = left + data['click'][0] * (right - left), top + data['click'][1] * (bottom - top)
                 vx, vy, vw, vh = (user.GetSystemMetrics(i) for i in (76, 77, 78, 79))
                 self._send(self._mouse(0x8000 | 0x4000 | 1, round((x - vx) * 65535 / (vw - 1)), round((y - vy) * 65535 / (vh - 1))))
-                time.sleep(0.08)
+                self.input_pause(0.08)
                 self._send(self._mouse(2))
             elif kind == 'mouseup':
                 self._send(self._mouse(4))
@@ -1319,11 +1502,14 @@ class Run:
                 dx, dy = (int(v) for v in data['look'])
                 for i in range(20):
                     self._send(self._mouse(0x0001, round(dx * (i + 1) / 20) - round(dx * i / 20), round(dy * (i + 1) / 20) - round(dy * i / 20)))
-                    time.sleep(0.016)
+                    self.input_pause(0.016)
             else:
                 # A tap is held 120 ms (it was 60): long enough to outlast a stutter of the game.
                 self.key(data['key'], hold=min(float(data.get('holdMs', 120)), 5000) / 1000)
-        self.release_keys()
+        if getattr(self, '_input_deadline', None) is None:
+            self.release_keys()
+        elif self.release_tracked_inputs():
+            raise InputDeliveryFailed('Windows 未确认释放试玩中的全部按键或鼠标按钮，已停止后续输入。')
         ended = self.result.get('levelEndedAt')
         self.wait_watching(start + (min(duration, ended + 6) if ended is not None else duration))
         self.keep_front()
@@ -1371,13 +1557,18 @@ class Run:
 
     def game_bar_record(self):
         """Win+Alt+R: the Xbox Game Bar starts or stops recording the window in front (the game)."""
+        def record_key(vk, flags):
+            if getattr(self, '_input_deadline', None) is None:
+                user.keybd_event(vk, 0, flags, 0)
+            else:
+                self._send(self._key(vk=vk, flags=flags))
         for vk in (0x5B, 0x12, 0x52):
-            user.keybd_event(vk, 0, 0, 0)
-            time.sleep(0.05)
-        time.sleep(0.1)
+            record_key(vk, 0)
+            self.input_pause(0.05)
+        self.input_pause(0.1)
         for vk in (0x52, 0x12, 0x5B):
-            user.keybd_event(vk, 0, 2, 0)
-            time.sleep(0.05)
+            record_key(vk, 2)
+            self.input_pause(0.05)
 
     def collect_video(self, play_start):
         """The Game Bar writes its recordings to Videos\\Captures; the one made during this play is copied to the run."""
@@ -1569,14 +1760,16 @@ class Run:
         self.step('interface-previewed', canvases=taken)
 
     def run(self):
+        error_message = None
         try:
+            self.set_input_deadline()
+            self.check_input_deadline()
             # MILIASTRA_IGNORE_NO_MONITOR=1 skips this check, for a setup where the count is wrong and the game does draw.
             if self.monitors_on() < 1 and os.environ.get('MILIASTRA_IGNORE_NO_MONITOR') != '1':
                 raise Failed('这台电脑现在没有接通的显示器（显示器关了，或者进了深度待机）。没有显示器时游戏画不出画面，导入、打开存档和试玩都做不了。请打开显示器后再试。')
             if self.req.get('action') == 'import_assets':
                 self.import_assets()
                 self.state = 'succeeded'
-                self.save()
                 return
             if self.req.get('action') == 'open_map':
                 self.leave_editor()
@@ -1586,7 +1779,6 @@ class Run:
                 # The save a later playtest of this workspace writes over is the one imported last, this one.
                 self.remember_save(official)
                 self.state = 'succeeded'
-                self.save()
                 return
             log_kept = False
             if self.req.get('mapPath') and self.req.get('replaceSave') and self.same_save_open():
@@ -1611,7 +1803,6 @@ class Run:
             if self.req.get('action') == 'preview_interface':
                 self.preview_interface()
                 self.state = 'succeeded'
-                self.save()
                 return
             if self.req.get('bakeNavigation'):
                 self.bake_navigation()
@@ -1625,14 +1816,23 @@ class Run:
                 self.remember_save(self.result['officialSave'], played=True)
             self.play()
             self.state = 'succeeded'
-            self.save()
-        except Failed as error:
+        except InputDeadlineReached:
             self.state = 'failed'
-            self.save(error=str(error))
+            self.result.update(errorCode='PLAYTEST_INPUT_DEADLINE_EXPIRED', inputDeadlineUtc=self.req['inputDeadlineUtc'])
+            error_message = '桌面输入授权时间已到。已停止切换窗口和发送新输入，未在到期后发送退出试玩命令。'
+        except (Failed, InputDeliveryFailed) as error:
+            self.state = 'failed'
+            error_message = str(error)
         except Exception as error:  # keep the caller informed instead of dying silently
             import traceback
             self.state = 'failed'
-            self.save(error=f'{type(error).__name__}: {error}\n{traceback.format_exc()[-1500:]}')
+            error_message = f'{type(error).__name__}: {error}\n{traceback.format_exc()[-1500:]}'
+        finally:
+            if getattr(self, '_input_deadline', None) is not None:
+                unreleased = self.release_tracked_inputs()
+                if unreleased or self.result.get('errorCode') == 'PLAYTEST_INPUT_DEADLINE_EXPIRED':
+                    self.result['unreleasedInputs'] = unreleased
+            self.save(error=error_message)
 
 
 Run._Union._fields_ = [('mi', Run._Mouse), ('ki', Run._Key)]

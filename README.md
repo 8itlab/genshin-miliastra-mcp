@@ -189,6 +189,8 @@ AI 做出来的东西写在存档的副本里；试玩时工具把副本导入�
 
 写完代码、构建出候选存档后，用 `playtest_start` 让它自己玩一遍，再用 `playtest_status` 取结果。中间不需要 AI 一步步点界面。
 
+桌面操作已有明确授权且限时的，可给 `playtest_start` 传 `inputDeadlineUtc`（末尾带 `Z` 的 UTC 时间，例如 `2027-01-01T04:30:00Z`）。请求到期时若尚未启动，工具会拒绝启动。桌面操作阶段到期时，runner 停止切换窗口和发送新输入，只尝试释放本次已按下的键或鼠标按钮，画面可能停在当时的界面。`playtest_status` 返回 `PLAYTEST_INPUT_DEADLINE_EXPIRED` 和尚未确认释放的输入数 `unreleasedInputs`。
+
 ```json
 {
   "mapPath": "D:\\\\work\\\\candidate.gil",
@@ -200,6 +202,8 @@ AI 做出来的东西写在存档的副本里；试玩时工具把副本导入�
 ```
 
 它会依次做：导入这个存档（生成一个新的官方存档）、打开并保存、在沙箱日志窗口订阅 `graphName`、开始试玩、按时间点截图和按键、到时间后退出试玩、取回这一场的官方日志。`playtest_status` 返回每一步的进度、日志里的打印（`t` 是关卡时钟的秒数）和截图。不传 `mapPath` 就直接试玩编辑器里已经打开的存档。
+
+需要核对「试玩数据」和「启用试玩结算」时，可在已获授权的私有试玩调用中设置 `capturePlaytestSettings: true`。原有试玩流程可能先按官方提示进行试玩上传和校验。工具在点击「开始游戏」前保存同一前台游戏窗口的原幅 PNG，按下鼠标前再核对窗口和按钮位置。用 `playtest_status` 的 `playtestSettingsEvidence` 查看取证状态及相对于 `runDir` 的文件，`includeScreenshots: false` 时仍会返回这些信息。两项设置均由查看图片的人确认。取证状态为 `unavailable` 时，设置值保持未知。
 
 使用条件：
 
